@@ -1,0 +1,531 @@
+{
+  "balance": {
+    "player.health": 100,
+    "player.radius": 12.0,
+    "player.walk_speed": 222.0,
+    "player.run_speed": 344.0,
+    "player.stamina": 100.0,
+    "player.run_drain": 24.0,
+    "player.run_resume": 20.0,
+    "player.walk_recovery": 9.0,
+    "player.stand_recovery": 15.0,
+    "player.sofa_recovery": 30.0,
+    "player.bed_recovery": 45.0,
+    "player.walk_stride": 91.0,
+    "player.run_stride": 106.0,
+    "player.walk_noise": 105.0,
+    "player.run_noise": 215.0,
+    "player.interact_range": 55.0,
+    "survival.hunger_rate": 0.2,
+    "survival.thirst_rate": 0.35,
+    "survival.deprivation_damage": 2.0,
+    "survival.sink_water": 36.0,
+    "survival.sink_noise": 90.0,
+    "survival.carry_limit": 10000,
+    "night.day_seconds": 600.0,
+    "night.start_hour": 8.0,
+    "night.start_date": {
+      "year": 1992,
+      "month": 6,
+      "day": 1
+    },
+    "night.morning_hour": 6.0,
+    "night.night_hour": 20.0,
+    "night.twilight": 1.0,
+    "night.spawn_multiplier": 2.0,
+    "night.sleep_speed": 60.0,
+    "night.sleep_step": 0.08,
+    "night.monthly_temperatures": [
+      [
+        -5.67,
+        4.78
+      ],
+      [
+        -3.94,
+        7.61
+      ],
+      [
+        1.33,
+        13.78
+      ],
+      [
+        6.06,
+        19.67
+      ],
+      [
+        10.89,
+        24.44
+      ],
+      [
+        15.61,
+        28.61
+      ],
+      [
+        18.0,
+        30.39
+      ],
+      [
+        17.22,
+        29.67
+      ],
+      [
+        13.5,
+        26.33
+      ],
+      [
+        6.56,
+        20.39
+      ],
+      [
+        1.89,
+        13.72
+      ],
+      [
+        -2.94,
+        7.44
+      ]
+    ],
+    "night.temperature_peak": 17.0,
+    "night.dark_near": 0.34,
+    "night.dark_far": 0.71,
+    "zombie.health": 100,
+    "zombie.health_deviation": 25.0,
+    "zombie.damage": 16,
+    "zombie.door_damage": 1,
+    "zombie.radius": 10.0,
+    "zombie.vision": 168.0,
+    "zombie.attack_reach": 8.0,
+    "zombie.attack_cooldown": 0.72,
+    "zombie.player_knockback": 28.0,
+    "zombie.speed_min": 80.0,
+    "zombie.speed_max": 96.0,
+    "zombie.stride": 49.0,
+    "zombie.sight_memory": 3.5,
+    "zombie.noise_memory": 7.0,
+    "zombie.door_interval": 0.95,
+    "zombie.door_reach": 31.0,
+    "zombie.repath_interval": 0.24,
+    "zombie.waypoint_radius": 6.0,
+    "zombie.spacing": 25.0,
+    "zombie.spacing_force": 3.0,
+    "zombie.start_random": 52,
+    "zombie.spawn_wave": 4,
+    "zombie.spawn_distance_m": 20.0,
+    "zombie.spawn_jitter": 0.1,
+    "zombie.spawn_attempts": 60,
+    "zombie.spawn_spacing": 20.0,
+    "zombie.shelter_margin": 20.0,
+    "zombie.spawn_retry": 1.0,
+    "zombie.solo_share": 0.28,
+    "zombie.group_limit": 6,
+    "zombie.group_join_distance": 170.0,
+    "zombie.group_refresh": 2.0,
+    "zombie.wander_speed": 0.35,
+    "zombie.wander_distance": 310.0,
+    "zombie.moan_min": 9.0,
+    "zombie.moan_max": 18.0,
+    "zombie.growl_min": 2.4,
+    "zombie.growl_max": 4.5,
+    "doors.open_chance": 0.2,
+    "doors.strength": 3,
+    "doors.window_strength": 1,
+    "doors.window_noise": 265.0,
+    "doors.open_noise": 115.0,
+    "doors.close_noise": 145.0,
+    "doors.climb_clearance": 6.0,
+    "doors.flash_seconds": 0.17,
+    "session.autosave": 30.0,
+    "session.fullscreen": true,
+    "session.resolution": "auto",
+    "session.details": true,
+    "session.volume": 75,
+    "session.player_steps": 82,
+    "session.zombie_steps": 82,
+    "session.hits": 84,
+    "session.music": 42,
+    "session.spawn_seconds": 20,
+    "session.spawn_min": 5,
+    "session.spawn_max": 60
+  },
+  "items": {
+    "weapon.name": "Монтировка",
+    "weapon.grams": 900,
+    "weapon.loot_chance": 8.0,
+    "weapon.damage": 20,
+    "weapon.damage_deviation": 25.0,
+    "weapon.door_damage": 1,
+    "weapon.range": 35.0,
+    "weapon.cooldown": 0.34,
+    "weapon.stamina_cost": 16.0,
+    "weapon.durability": 10000,
+    "weapon.low_durability": 20.0,
+    "weapon.base_wear": 50,
+    "weapon.wear_step": 5,
+    "weapon.hit_noise": 150.0,
+    "weapon.door_noise": 225.0,
+    "weapon.knockback": 22.0,
+    "weapon.swing_cone": 0.45,
+    "weapon.hit_flash": 0.19,
+    "weapon.stagger": 0.08,
+    "weapon.impact_flash": 0.2,
+    "skill.points_per_hit": 1,
+    "skill.level_2": 75,
+    "skill.level_3": 150,
+    "skill.level_4": 300,
+    "skill.level_5": 500,
+    "skill.level_6": 750,
+    "skill.level_7": 1200,
+    "skill.level_8": 2000,
+    "skill.level_9": 4000,
+    "skill.level_10": 10000,
+    "loot.drawer_watch_chance": 0.26,
+    "loot.zombie_watch_chance": 0.3,
+    "loot.digital_chance": 0.32,
+    "item.soda.name": "Газировка",
+    "item.soda.grams": 350,
+    "item.soda.loot_chance": 100.0,
+    "item.soda.food": 3,
+    "item.soda.water": 39,
+    "item.soda.drink": true,
+    "item.soda.loot_min": 2,
+    "item.soda.loot_max": 5,
+    "item.sandwich.name": "Бутерброд",
+    "item.sandwich.grams": 250,
+    "item.sandwich.loot_chance": 100.0,
+    "item.sandwich.food": 32,
+    "item.sandwich.water": 4,
+    "item.sandwich.drink": false,
+    "item.sandwich.loot_min": 2,
+    "item.sandwich.loot_max": 4,
+    "item.sausages.name": "Сосиски",
+    "item.sausages.grams": 300,
+    "item.sausages.loot_chance": 100.0,
+    "item.sausages.food": 25,
+    "item.sausages.water": 2,
+    "item.sausages.drink": false,
+    "item.sausages.loot_min": 2,
+    "item.sausages.loot_max": 4,
+    "item.cheese.name": "Сыр",
+    "item.cheese.grams": 200,
+    "item.cheese.loot_chance": 100.0,
+    "item.cheese.food": 18,
+    "item.cheese.water": 1,
+    "item.cheese.drink": false,
+    "item.cheese.loot_min": 2,
+    "item.cheese.loot_max": 5,
+    "item.milk.name": "Молоко",
+    "item.milk.grams": 500,
+    "item.milk.loot_chance": 100.0,
+    "item.milk.food": 14,
+    "item.milk.water": 26,
+    "item.milk.drink": true,
+    "item.milk.loot_min": 2,
+    "item.milk.loot_max": 4,
+    "item.analog_watch.name": "Обычные часы",
+    "item.analog_watch.grams": 60,
+    "item.analog_watch.loot_chance": 100.0,
+    "item.digital_watch.name": "Электронные часы",
+    "item.digital_watch.grams": 40,
+    "item.digital_watch.loot_chance": 100.0
+  },
+  "world": {
+    "map.play_area": [
+      48,
+      124,
+      3728,
+      2704
+    ],
+    "map.house": [
+      370,
+      204,
+      422,
+      365
+    ],
+    "map.columns": 5,
+    "map.rows": 4,
+    "map.lot_spacing": [
+      710,
+      674
+    ],
+    "map.shelter": [
+      93,
+      571,
+      120,
+      96
+    ],
+    "map.pixels_per_meter": 32.0,
+    "map.grid_step": 16,
+    "map.bucket_size": 128,
+    "house.walls": [
+      [
+        370,
+        204,
+        103,
+        14
+      ],
+      [
+        529,
+        204,
+        263,
+        14
+      ],
+      [
+        778,
+        218,
+        14,
+        92
+      ],
+      [
+        778,
+        367,
+        14,
+        188
+      ],
+      [
+        370,
+        218,
+        14,
+        136
+      ],
+      [
+        370,
+        410,
+        14,
+        145
+      ],
+      [
+        370,
+        555,
+        75,
+        14
+      ],
+      [
+        501,
+        555,
+        161,
+        14
+      ],
+      [
+        722,
+        555,
+        70,
+        14
+      ],
+      [
+        591,
+        218,
+        14,
+        147
+      ],
+      [
+        591,
+        425,
+        14,
+        130
+      ]
+    ],
+    "house.doors": [
+      [
+        370,
+        354,
+        14,
+        56
+      ],
+      [
+        591,
+        365,
+        14,
+        60
+      ],
+      [
+        662,
+        555,
+        60,
+        14
+      ]
+    ],
+    "house.windows": [
+      [
+        473,
+        204,
+        56,
+        14
+      ],
+      [
+        778,
+        310,
+        14,
+        57
+      ],
+      [
+        445,
+        555,
+        56,
+        14
+      ]
+    ],
+    "house.furniture": [
+      [
+        539,
+        475,
+        33,
+        63
+      ],
+      [
+        605,
+        456,
+        45,
+        45
+      ],
+      [
+        741,
+        375,
+        37,
+        89
+      ]
+    ],
+    "house.sofa": [
+      417,
+      268,
+      104,
+      38
+    ],
+    "house.bed": [
+      396,
+      450,
+      56,
+      79
+    ],
+    "house.sink": [
+      683,
+      218,
+      65,
+      30
+    ],
+    "house.storage": [
+      [
+        605,
+        218,
+        39,
+        30
+      ],
+      [
+        748,
+        218,
+        30,
+        30
+      ],
+      [
+        644,
+        218,
+        39,
+        30
+      ]
+    ],
+    "house.yard": [
+      [
+        270,
+        240,
+        54,
+        76
+      ],
+      [
+        520,
+        611,
+        112,
+        39
+      ]
+    ]
+  },
+  "audio": {
+    "audio.sample_rate": 22050,
+    "audio.ui_sounds": {
+      "click": [
+        530.0,
+        260.0,
+        0.09,
+        0.08,
+        0.16
+      ],
+      "alarm": [
+        920.0,
+        870.0,
+        0.63,
+        0.15,
+        0.03
+      ]
+    },
+    "audio.effects": {
+      "player_step": [
+        "step_1.ogg",
+        "step_2.ogg",
+        "step_3.ogg"
+      ],
+      "zombie_step": [
+        "step_4.ogg",
+        "step_5.ogg",
+        "step_6.ogg"
+      ],
+      "zombie_moan": [
+        "zombie_moan_1.wav",
+        "zombie_moan_2.wav",
+        "zombie_moan_3.wav"
+      ],
+      "zombie_growl": [
+        "zombie_growl_1.wav",
+        "zombie_growl_2.wav",
+        "zombie_growl_3.wav"
+      ],
+      "glass_break": [
+        "glass_break.wav"
+      ],
+      "swing": [
+        "swing_1.wav",
+        "swing_2.wav"
+      ],
+      "impact": [
+        "punch_1.ogg",
+        "punch_3.ogg",
+        "punch_5.ogg"
+      ],
+      "door_open": [
+        "door_open_01.ogg"
+      ],
+      "door_close": [
+        "wood_close_01.ogg"
+      ],
+      "latch": [
+        "lock_open_01.ogg"
+      ],
+      "wood_hit": [
+        "wood_hit_02.ogg",
+        "wood_hit_04.ogg",
+        "wood_hit_07.ogg"
+      ],
+      "door_break": [
+        "wood_breaking_01.ogg",
+        "wood_breaking_02.ogg"
+      ],
+      "water": [
+        "water.mp3"
+      ],
+      "consume": [
+        "drink.wav"
+      ]
+    },
+    "audio.playlist": [
+      "searching.ogg",
+      "dark_intro.ogg",
+      "surreal.mp3"
+    ],
+    "audio.crossfade": 2.4,
+    "audio.music_gain": -11.0,
+    "audio.distance": 430.0,
+    "audio.attenuation": 1.35,
+    "audio.spatial_voices": 16,
+    "audio.zombie_voices": 4,
+    "audio.zombie_moan_gain": -14.0,
+    "audio.zombie_growl_gain": -10.0,
+    "audio.player_voices": 3
+  }
+}
