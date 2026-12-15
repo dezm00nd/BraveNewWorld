@@ -25,7 +25,7 @@ func _ensure_loaded() -> void:
 	var reader := directory.path_join(READER)
 	if OS.has_feature("editor"):
 		directory = ProjectSettings.globalize_path("res://data")
-		reader = ProjectSettings.globalize_path("res://build/Windows/data").path_join(READER)
+		reader = ProjectSettings.globalize_path("res://../build/Windows/data").path_join(READER).simplify_path()
 	if not FileAccess.file_exists(reader):
 		return
 	for database in DATABASES:

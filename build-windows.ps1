@@ -4,8 +4,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$project = $PSScriptRoot
-$output = Join-Path $project 'build/Windows'
+$project = Join-Path $PSScriptRoot 'src'
+$output = Join-Path $PSScriptRoot 'build/Windows'
 $audioOutput = Join-Path $output 'audio'
 $dataOutput = Join-Path $output 'data'
 $executable = Join-Path $output 'BraveNewWorld.exe'
@@ -59,9 +59,10 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $executable) -or -not (
 }
 
 foreach ($asset in Get-ChildItem -LiteralPath (Join-Path $project 'audio') -File) {
-    if ($asset.Extension -in '.ogg', '.mp3', '.wav' -or $asset.Name -eq 'CREDITS.md') {
+    if ($asset.Extension -in '.ogg', '.mp3', '.wav') {
         Copy-Item -LiteralPath $asset.FullName -Destination $audioOutput -Force
     }
 }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AUDIO_CREDITS.md') -Destination (Join-Path $audioOutput 'CREDITS.md') -Force
 
 Write-Output $output

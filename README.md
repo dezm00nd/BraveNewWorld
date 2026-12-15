@@ -40,12 +40,14 @@
 
 Проект использует Godot и GDScript. Для сборки на Windows нужны Godot с шаблонами экспорта соответствующей версии и 64-битный компилятор C# из .NET Framework. Сборка проверялась с Godot `4.5.1`.
 
+Чтобы открыть игру в редакторе Godot, импортируйте `src/project.godot`.
+
 Запустите из корня проекта в PowerShell, указав путь к своему исполняемому файлу Godot.
 
 ```powershell
 .\build-windows.ps1 -Godot "C:\Godot\Godot_v4.5.1-stable_win64_console.exe"
 ```
 
-Скрипт собирает игру и редактор в `build/Windows`. Исходные таблицы SQLite находятся в `data`, графика — в `artwork`, звук — в `audio`.
+Скрипт собирает игру и редактор параметров в `build/Windows`. Исходные таблицы SQLite находятся в `src/data`, графика — в `src/artwork`, звук — в `src/audio`, исходники редактора параметров — в `src/tools`.
 
-[Графические материалы](artwork/README.md) · [Авторы и лицензии звука и музыки](audio/CREDITS.md)
+[Графические материалы](ARTWORK.md) · [Авторы и лицензии звука и музыки](AUDIO_CREDITS.md)
