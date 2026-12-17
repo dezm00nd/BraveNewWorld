@@ -279,8 +279,16 @@ namespace BraveNewWorldTools
 
         public static void MigrateCombat(string directory, string stockDirectory)
         {
-            MigrateCombatStat(DataFiles.PathFor(directory, "items"), DataFiles.PathFor(stockDirectory, "items"),
-                "weapon.damage", "weapon.damage_deviation");
+            string itemsPath = DataFiles.PathFor(directory, "items");
+            string stockItemsPath = DataFiles.PathFor(stockDirectory, "items");
+            MigrateCombatStat(itemsPath, stockItemsPath, "weapon.damage", "weapon.damage_deviation");
+            using (Sqlite db = new Sqlite(itemsPath, true))
+            {
+                db.Execute("ATTACH DATABASE ? AS stock", stockItemsPath);
+                db.Execute("UPDATE main.parameters SET (value, label) = " +
+                    "(SELECT value, label FROM stock.parameters WHERE key = 'weapon.door_damage') " +
+                    "WHERE key = 'weapon.door_damage' AND CAST(value AS INTEGER) = 1");
+            }
             MigrateCombatStat(DataFiles.PathFor(directory, "balance"), DataFiles.PathFor(stockDirectory, "balance"),
                 "zombie.health", "zombie.health_deviation");
         }
@@ -307,6 +315,77 @@ namespace BraveNewWorldTools
                     db.Execute("ROLLBACK");
                     throw;
                 }
+            }
+        }
+
+        public static void MigrateBalanceDefaults(string path, string stockPath)
+        {
+            using (Sqlite db = new Sqlite(path, true))
+            {
+                db.Execute("ATTACH DATABASE ? AS stock", stockPath);
+                db.Execute("UPDATE main.parameters AS current SET value = " +
+                    "(SELECT value FROM stock.parameters WHERE key = current.key) WHERE " +
+                    "(key = 'player.walk_speed' AND CAST(value AS REAL) IN (222, 44.44444444444444)) OR " +
+                    "(key = 'zombie.speed_min' AND CAST(value AS REAL) = 80) OR " +
+                    "(key = 'zombie.speed_max' AND CAST(value AS REAL) = 96) OR " +
+                    "(key = 'zombie.damage' AND CAST(value AS INTEGER) = 16) OR " +
+                    "(key = 'doors.strength' AND CAST(value AS INTEGER) = 3) OR " +
+                    "(key = 'doors.window_strength' AND CAST(value AS INTEGER) = 1) OR " +
+                    "(key = 'survival.thirst_rate' AND CAST(value AS REAL) = 0.35)");
+                db.Execute("UPDATE main.parameters AS current SET label = (SELECT label FROM stock.parameters WHERE key = current.key) " +
+                    "WHERE key IN ('zombie.damage', 'doors.strength', 'sewing.repair_points')");
+                db.Execute("UPDATE main.parameters SET value = (SELECT value FROM stock.parameters WHERE key = 'sewing.repair_points') " +
+                    "WHERE key = 'sewing.repair_points' AND CAST(value AS INTEGER) = 25 " +
+                    "AND NOT EXISTS (SELECT 1 FROM main.parameters WHERE key = 'sewing.needle_wear')");
+                db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
+                    "WHERE key GLOB 'unarmed.*' OR key GLOB 'survival.health_recovery_*' " +
+                    "OR key = 'survival.clothing_wear_per_hit' OR key = 'zombie.damage_spread' OR key GLOB 'zombie_hit.*' " +
+                    "OR key GLOB 'sewing.*'");
+                db.Execute("DELETE FROM main.parameters WHERE key = 'player.run_speed'");
+            }
+        }
+
+        public static void MigrateSkillSettings(string directory, string stockDirectory)
+        {
+            using (Sqlite db = new Sqlite(DataFiles.PathFor(directory, "items"), true))
+            {
+                db.Execute("ATTACH DATABASE ? AS balance", DataFiles.PathFor(directory, "balance"));
+                db.Execute("ATTACH DATABASE ? AS stock_balance", DataFiles.PathFor(stockDirectory, "balance"));
+                db.Execute("ATTACH DATABASE ? AS stock_items", DataFiles.PathFor(stockDirectory, "items"));
+                db.Execute("BEGIN IMMEDIATE");
+                try
+                {
+                    db.Execute("INSERT OR IGNORE INTO balance.parameters " +
+                        "SELECT stock.key, stock.section, stock.label, stock.unit, stock.kind, " +
+                        "COALESCE(legacy.value, stock.value), stock.minimum, stock.maximum " +
+                        "FROM stock_balance.parameters AS stock LEFT JOIN main.parameters AS legacy ON legacy.key = stock.key " +
+                        "WHERE stock.key GLOB 'skill.level_*'");
+                    db.Execute("INSERT OR IGNORE INTO main.parameters " +
+                        "SELECT stock.key, stock.section, stock.label, stock.unit, stock.kind, " +
+                        "COALESCE(legacy.value, stock.value), stock.minimum, stock.maximum " +
+                        "FROM stock_items.parameters AS stock LEFT JOIN main.parameters AS legacy ON legacy.key = 'skill.points_per_hit' " +
+                        "WHERE stock.key = 'weapon.points_per_hit'");
+                    db.Execute("DELETE FROM main.parameters WHERE key = 'skill.points_per_hit' OR key IN " +
+                        "(SELECT key FROM balance.parameters WHERE key GLOB 'skill.level_*')");
+                    db.Execute("COMMIT");
+                }
+                catch
+                {
+                    db.Execute("ROLLBACK");
+                    throw;
+                }
+            }
+        }
+
+        public static void MigrateClothing(string path, string stockPath)
+        {
+            using (Sqlite db = new Sqlite(path, true))
+            {
+                db.Execute("ATTACH DATABASE ? AS stock", stockPath);
+                db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
+                    "WHERE key GLOB 'item.shirt.*' OR key GLOB 'item.jeans.*' " +
+                    "OR key GLOB 'item.sneakers.*' OR key GLOB 'item.dress_shoes.*' " +
+                    "OR key GLOB 'item.needle.*' OR key GLOB 'item.thread.*' OR key GLOB 'item.rags.*' OR key GLOB 'item.denim.*'");
             }
         }
 
@@ -447,6 +526,21 @@ namespace BraveNewWorldTools
                     Sqlite.MigrateCalendar(DataFiles.PathFor(args[1], "balance"), DataFiles.PathFor(args[2], "balance"));
                     return 0;
                 }
+                if (args.Length == 3 && args[0] == "--migrate-balance-defaults")
+                {
+                    Sqlite.MigrateBalanceDefaults(DataFiles.PathFor(args[1], "balance"), DataFiles.PathFor(args[2], "balance"));
+                    return 0;
+                }
+                if (args.Length == 3 && args[0] == "--migrate-clothing")
+                {
+                    Sqlite.MigrateClothing(DataFiles.PathFor(args[1], "items"), DataFiles.PathFor(args[2], "items"));
+                    return 0;
+                }
+                if (args.Length == 3 && args[0] == "--migrate-skill-settings")
+                {
+                    Sqlite.MigrateSkillSettings(args[1], args[2]);
+                    return 0;
+                }
                 if (args.Length != 3 || args[0] != "--read" || !DataFiles.Names.Contains(args[1])) return 2;
                 string directory = args[2];
                 List<Parameter> rows = Sqlite.Read(DataFiles.PathFor(directory, args[1]), args[1] == "world");
@@ -479,8 +573,8 @@ namespace BraveNewWorldTools
 
     internal sealed class EditorWindow : Form
     {
-        private static readonly string[] ItemSections = { "Продукты", "Аксессуары", "Оружие" };
-        private static readonly string[] ItemColumnOrder = { "name", "grams", "loot_chance" };
+        private static readonly string[] ItemSections = { "Продукты", "Аксессуары", "Оружие", "Одежда", "Швейные принадлежности" };
+        private static readonly string[] ItemColumnOrder = { "name", "grams", "loot_chance", "points_per_hit" };
         private readonly string directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
         private readonly ComboBox database = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 178 };
         private readonly TextBox search = new TextBox { Width = 260 };
@@ -662,6 +756,7 @@ namespace BraveNewWorldTools
                 if (field.Key == "loot_chance")
                     tooltip = parameter.Section == "Аксессуары"
                         ? "Шанс получить эти часы после их выбора системой добычи. 0% отключает выпадение."
+                        : parameter.Section == "Одежда" ? "Шанс получить выбранную пару обуви при обыске зомби."
                         : "Вероятность появления предмета в предназначенном для него контейнере.";
                 grid.Columns.Add(new DataGridViewTextBoxColumn {
                     Name = field.Key, HeaderText = header, ToolTipText = tooltip,
@@ -694,6 +789,7 @@ namespace BraveNewWorldTools
                 case "water": label = "Жажда"; break;
                 case "loot_min": label = "Стопка от"; break;
                 case "loot_max": label = "Стопка до"; break;
+                case "stomp_bonus": label = "Урон ногой"; break;
             }
             return parameter.Unit.Length == 0 ? label : label + ", " + parameter.Unit;
         }

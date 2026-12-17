@@ -1,7 +1,7 @@
 extends RefCounted
 
 const ProfileFile = preload("res://profile_file.gd")
-const MAX_LEVEL := 10
+const SkillLevels = preload("res://skill_levels.gd")
 const SAVE_PATH := "user://blunt_skill.cfg"
 
 var level := 1
@@ -20,17 +20,17 @@ func wear_per_hit() -> int:
 
 
 static func max_level() -> int:
-	return MAX_LEVEL
+	return SkillLevels.MAX_LEVEL
 
 
 func next_goal() -> int:
-	return GameData.integer("skill.level_%d" % (level + 1)) if level < MAX_LEVEL else 0
+	return SkillLevels.next_goal(level)
 
 
-func record_hit() -> bool:
-	if level == MAX_LEVEL:
+func record_hit(points_per_hit: int) -> bool:
+	if level == SkillLevels.MAX_LEVEL:
 		return false
-	points += GameData.integer("skill.points_per_hit")
+	points += points_per_hit
 	if points < next_goal():
 		return false
 	level += 1
@@ -45,9 +45,9 @@ func load_progress() -> void:
 	var saved_level: Variant = data.get_value("skill", "level", 1)
 	var saved_points: Variant = data.get_value("skill", "points", 0)
 	var saved_generation: Variant = data.get_value("skill", "generation", 0)
-	if saved_level is int and saved_level >= 1 and saved_level <= MAX_LEVEL:
+	if saved_level is int and saved_level >= 1 and saved_level <= SkillLevels.MAX_LEVEL:
 		level = saved_level
-	points = clampi(saved_points, 0, next_goal() - 1) if saved_points is int and level < MAX_LEVEL else 0
+	points = clampi(saved_points, 0, next_goal() - 1) if saved_points is int and level < SkillLevels.MAX_LEVEL else 0
 	generation = maxi(0, saved_generation) if saved_generation is int else 0
 
 

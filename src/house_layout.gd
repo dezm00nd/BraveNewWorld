@@ -49,6 +49,7 @@ static func generate(slot: Rect2, rng: RandomNumberGenerator) -> Dictionary:
 		"windows": _world_rects(windows, house, mirrored), "furniture": _world_rects(furniture, house, mirrored),
 		"yard": _world_rects(yard, house, mirrored), "storage": _world_rects(counter, house, mirrored),
 		"sink": _world_rect(sink, house, mirrored), "sofa": _world_rect(sofa, house, mirrored),
+		"sofa_back_at_bottom": true,
 		"bed": _world_rect(bed, house, mirrored),
 	}
 

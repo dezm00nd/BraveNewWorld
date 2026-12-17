@@ -23,20 +23,22 @@ const AUDIO_LABELS := {
 const CONTROL_ROWS := [
 	["WASD / стрелки", "Ходьба"],
 	["Shift", "Бег"],
-	["ЛКМ / пробел", "Удар монтировкой"],
+	["ЛКМ", "Удар монтировкой"],
+	["Пробел", "Толкнуть / ударить ногой"],
 	["E", "Взаимодействие"],
 	["F", "Уснуть или проснуться"],
 	["C", "Открыть окно персонажа"],
 	["I", "Открыть экипировку"],
 	["B", "Открыть инвентарь"],
+	["M", "Открыть или закрыть карту"],
 	["ЛКМ, перетаскивание", "Переместить предмет"],
-	["ПКМ по предмету", "Использовать предмет"],
+	["ПКМ", "Меню предмета, окна или обыск"],
 	["Колесо мыши", "Прокрутить список"],
 	["Esc", "Закрыть окно или открыть меню"],
 	["R / Enter в конце", "Начать вылазку заново"],
 ]
-const CONTROLS_TABLE := Rect2(127, 210, 462, 392)
-const CONTROL_ROW_HEIGHT := 28
+const CONTROL_ROW_HEIGHT := 25
+const CONTROLS_TABLE := Rect2(127, 207, 462, 400)
 
 var _home: Control
 var _settings: Control
@@ -163,12 +165,12 @@ func _setup_confirmation() -> void:
 
 func _setup_controls() -> void:
 	_label(_controls, "Управление", Rect2(127, 143, 462, 53), 38, PAPER)
-	_label(_controls, "Клавиша", Rect2(139, 210, 159, 28), 15, MUTED)
-	_label(_controls, "Действие", Rect2(322, 210, 255, 28), 15, MUTED)
+	_label(_controls, "Клавиша", Rect2(139, CONTROLS_TABLE.position.y, 159, CONTROL_ROW_HEIGHT), 15, MUTED)
+	_label(_controls, "Действие", Rect2(322, CONTROLS_TABLE.position.y, 255, CONTROL_ROW_HEIGHT), 15, MUTED)
 	for i in range(CONTROL_ROWS.size()):
 		var y := CONTROLS_TABLE.position.y + (i + 1) * CONTROL_ROW_HEIGHT
-		_label(_controls, CONTROL_ROWS[i][0], Rect2(139, y, 159, 28), 15, PAPER)
-		_label(_controls, CONTROL_ROWS[i][1], Rect2(322, y, 255, 28), 15, PAPER)
+		_label(_controls, CONTROL_ROWS[i][0], Rect2(139, y, 159, CONTROL_ROW_HEIGHT), 15, PAPER)
+		_label(_controls, CONTROL_ROWS[i][1], Rect2(322, y, 255, CONTROL_ROW_HEIGHT), 15, PAPER)
 	_controls_back = _button(_controls, "Назад", Rect2(127, 620, 462, 43), _close_controls, true)
 
 

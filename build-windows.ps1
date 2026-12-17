@@ -37,6 +37,10 @@ foreach ($name in 'balance','items','world','audio') {
 
 & $reader --migrate-items $dataOutput
 if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate the items database.' }
+& $reader --migrate-skill-settings $dataOutput (Join-Path $project 'data')
+if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate skill settings.' }
+& $reader --migrate-clothing $dataOutput (Join-Path $project 'data')
+if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate clothing items.' }
 & $reader --migrate-houses $dataOutput (Join-Path $project 'data')
 if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate house layouts and windows.' }
 & $reader --migrate-zombies $dataOutput (Join-Path $project 'data')
@@ -47,6 +51,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate the display settings.' }
 if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate combat balance.' }
 & $reader --migrate-calendar $dataOutput (Join-Path $project 'data')
 if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate the calendar and temperature profile.' }
+& $reader --migrate-balance-defaults $dataOutput (Join-Path $project 'data')
+if ($LASTEXITCODE -ne 0) { throw 'Failed to migrate balance defaults.' }
 
 & $Godot --headless --log-file $log --path $project --editor --import | Out-Host
 if ($LASTEXITCODE -ne 0) {

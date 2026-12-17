@@ -1,10 +1,11 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://game.gd" id="1"]
 [ext_resource type="Script" path="res://main_menu.gd" id="2"]
 [ext_resource type="Script" path="res://game_audio.gd" id="3"]
 [ext_resource type="Shader" path="res://night_shade.gdshader" id="4"]
 [ext_resource type="Script" path="res://watch_alarm.gd" id="5"]
+[ext_resource type="Script" path="res://minimap.gd" id="6"]
 
 [sub_resource type="ShaderMaterial" id="NightMaterial"]
 shader = ExtResource("4")
@@ -28,6 +29,11 @@ offset_bottom = 800.0
 mouse_filter = 2
 
 [node name="Interface" type="Node2D" parent="."]
+
+[node name="Minimap" type="Node2D" parent="."]
+visible = false
+texture_filter = 1
+script = ExtResource("6")
 
 [node name="WatchAlarm" type="Control" parent="."]
 offset_right = 1200.0
