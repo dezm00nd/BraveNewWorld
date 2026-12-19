@@ -3,6 +3,10 @@ extends Node2D
 const Art = preload("res://art.gd")
 const BluntSkill = preload("res://blunt_skill.gd")
 const SewingSkill = preload("res://sewing_skill.gd")
+const WoodworkingSkill = preload("res://woodworking_skill.gd")
+const Weather = preload("res://weather.gd")
+const RunningSkill = preload("res://running_skill.gd")
+const StrengthSkill = preload("res://strength_skill.gd")
 const Inventory = preload("res://inventory.gd")
 const ProfileFile = preload("res://profile_file.gd")
 const Settings = preload("res://game_settings.gd")
@@ -12,7 +16,9 @@ const Landscape = preload("res://landscape.gd")
 const Clothing = preload("res://clothing.gd")
 
 const VIEW_AREA := Rect2(0, 0, 1200, 800)
-const END_BUTTON := Rect2(460, 478, 280, 44)
+const END_BUTTON := Rect2(443, 496, 314, 46)
+const CHOP_IMPACT_INTERVAL := 0.48
+const CHOP_WINDUP_PHASE := 0.34
 const WINDOW_MENU_SIZE := Vector2(172, 36)
 const CALENDAR_DAY_SECONDS := 86400
 const EARLIEST_CALENDAR_START := -62135596800 # 0001-01-01
@@ -20,21 +26,26 @@ const LATEST_CALENDAR_START := 253402214400 # 9999-12-31
 const MONTH_DAYS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 const PLAYER_VAULT_TIME := 0.58
 const ZOMBIE_CRAWL_TIME := 1.08
+const PLAYER_FENCE_VAULT_TIME := 0.64
+const ZOMBIE_FENCE_CLIMB_TIME := 1.38
+const FENCE_VAULT_REACH := 34.0
 const ZOMBIE_FALL_TIME := 0.42
 const ZOMBIE_RISE_TIME := 0.65
 const STOMP_HEAD_RADIUS := 6.5
 const SHOVE_CONTACT := 0.40
 const SHOVE_RECOIL_TIME := 0.30
+const FRONT_STREET_Y := 686.0
+const FRONT_STREET_WIDTH := 86.0
 const ZOMBIE_HIT_ZONES := [
 	["torso", "Тело"], ["arms", "Руки"], ["legs", "Ноги"], ["neck", "Шея"], ["head", "Голова"],
 ]
 var HOUSE := GameData.rectangle("map.house")
 var HOUSE_COLUMNS := GameData.integer("map.columns")
 var HOUSE_ROWS := GameData.integer("map.rows")
-var LOT_SPACING := Vector2(GameData.read("map.lot_spacing")[0], GameData.read("map.lot_spacing")[1]).clamp(Vector2(100, 100), Vector2(1500, 1500))
-var SHELTER := GameData.rectangle("map.shelter")
+var BASE_LOT_SPACING := Vector2(GameData.read("map.lot_spacing")[0], GameData.read("map.lot_spacing")[1]).clamp(Vector2(100, 100), Vector2(1500, 1500))
+var LOT_SPACING := (BASE_LOT_SPACING * sqrt(1.32)).round()
 var SETTLEMENT_AREA := _settlement_bounds()
-var settlement_roads := _settlement_roads()
+var settlement_roads := _settlement_roads(LOT_SPACING)
 var PIXELS_PER_METER := GameData.number("map.pixels_per_meter")
 var landscape := Landscape.new(SETTLEMENT_AREA, PIXELS_PER_METER)
 var PLAY_AREA := landscape.bounds
@@ -46,12 +57,15 @@ var MAX_INTEGRITY := GameData.integer("weapon.durability")
 var LOW_INTEGRITY := roundi(MAX_INTEGRITY * GameData.number("weapon.low_durability") / 100.0)
 var MAX_HEALTH := GameData.integer("player.health")
 var PLAYER_RADIUS := GameData.number("player.radius")
+var PLAYER_VISION_DEGREES := GameData.number("player.vision_degrees")
+var PLAYER_VISION_EDGE := cos(deg_to_rad(PLAYER_VISION_DEGREES * 0.5))
 var ZOMBIE_RADIUS := GameData.number("zombie.radius")
 var ZOMBIE_HEALTH := GameData.integer("zombie.health")
 var ATTACK_RANGE := GameData.number("weapon.range")
 var ATTACK_TIME := GameData.number("weapon.cooldown")
 var WALK_SPEED := GameData.number("player.walk_speed") * PIXELS_PER_METER / 32.0
 var MAX_STAMINA := GameData.number("player.stamina")
+var FENCE_VAULT_COST := GameData.number("player.fence_vault_cost")
 var RUN_DRAIN := GameData.number("player.run_drain")
 var SWING_COST := GameData.number("weapon.stamina_cost")
 var STAMINA_TO_RESUME_RUN := minf(MAX_STAMINA, GameData.number("player.run_resume"))
@@ -65,6 +79,14 @@ var HUNGER_PER_SECOND := GameData.number("survival.hunger_rate")
 var THIRST_PER_SECOND := GameData.number("survival.thirst_rate")
 var CLOTHING_WEAR_PER_HIT := GameData.integer("survival.clothing_wear_per_hit")
 var SEWING_RULES := GameData.section("sewing")
+var WOODCUTTING_RULES := GameData.section("woodcutting")
+var FATIGUE_RULES := GameData.section("fatigue")
+var OVERLOAD_RULES := GameData.section("overload")
+var LOAD_SPEED_DIVISORS := [1.0, OVERLOAD_RULES.speed_100, OVERLOAD_RULES.speed_150, OVERLOAD_RULES.speed_200]
+var LOAD_WALK_DRAIN := [0.0, OVERLOAD_RULES.walk_drain_100, OVERLOAD_RULES.walk_drain_150, OVERLOAD_RULES.walk_drain_200]
+var LOAD_RUN_DRAIN := [1.0, OVERLOAD_RULES.run_drain_100, OVERLOAD_RULES.run_drain_150, OVERLOAD_RULES.run_drain_200]
+var LOAD_FATIGUE_MULTIPLIERS := [1.0, OVERLOAD_RULES.fatigue_100, OVERLOAD_RULES.fatigue_150, OVERLOAD_RULES.fatigue_200]
+var REANIMATION_MINUTES := GameData.number("zombie.player_reanimation_minutes")
 var HEALTH_RECOVERY_INTERVAL := GameData.number("survival.health_recovery_minutes")
 var FED_HEALTH_RECOVERY := GameData.number("survival.health_recovery_fed")
 var MILD_HUNGER_HEALTH_RECOVERY := GameData.number("survival.health_recovery_mild_hunger")
@@ -75,6 +97,7 @@ var NIGHT_HOUR := GameData.number("night.night_hour")
 var START_TIME := GameData.number("night.start_hour") * HOUR_DURATION
 var DEFAULT_CALENDAR_START := _configured_calendar_start()
 var MONTHLY_TEMPERATURES: Array = GameData.read("night.monthly_temperatures")
+var weather := Weather.new(GameData.section("weather"))
 var NIGHT_SPAWN_RATE := GameData.number("night.spawn_multiplier")
 var SLEEP_SPEED := GameData.number("night.sleep_speed")
 var SLEEP_STEP := GameData.number("night.sleep_step")
@@ -87,8 +110,8 @@ var RUN_STEP := GameData.number("player.run_stride")
 var ZOMBIE_STEP := GameData.number("zombie.stride")
 var DOOR_HIT_INTERVAL := GameData.number("zombie.door_interval")
 var NOISE_MEMORY := GameData.number("zombie.noise_memory")
-var CROWBAR_DAMAGE := GameData.integer("weapon.damage")
-var CROWBAR_DOOR_DAMAGE := GameData.integer("weapon.door_damage")
+var WEAPON_DAMAGE := GameData.integer("weapon.damage")
+var WEAPON_DOOR_DAMAGE := GameData.integer("weapon.door_damage")
 var ZOMBIE_PRONE_TIME := GameData.number("unarmed.prone_seconds")
 var SHOVE_FALL_CHANCE := GameData.number("unarmed.fall_chance") / 100.0
 var SHOVE_DISTANCE := GameData.number("unarmed.shove_distance")
@@ -102,7 +125,9 @@ var ZOMBIE_HIT_WEIGHTS := _zombie_hit_weights()
 var DOOR_RULES := GameData.section("doors")
 var WEAPON_RULES := GameData.section("weapon")
 
-enum RoundState { RUNNING, ESCAPED, DEAD }
+# Preserve the numeric value used for death in existing saves.
+enum RoundState { RUNNING = 0, DEAD = 2 }
+enum RayHit { UNCHECKED, NONE, TRANSPARENT, OPAQUE }
 
 class Opening:
 	enum State { SHUT, OPEN, JAMMED, BROKEN, CLOSED }
@@ -113,11 +138,15 @@ class Opening:
 	var interior := false
 	var strength: int
 	var flash := 0.0
+	var is_garage := false
+	var is_gate := false
+	var garage_lift := 0.0
 
-	func _init(bounds: Rect2, window: bool, building := Rect2(), inside := false) -> void:
+	func _init(bounds: Rect2, window: bool, building := Rect2(), inside := false, garage := false) -> void:
 		rect = bounds
 		house = building
 		is_window = window
+		is_garage = garage
 		strength = max_strength()
 		interior = inside
 		if interior:
@@ -130,26 +159,55 @@ class Opening:
 		return is_window and state in [State.OPEN, State.BROKEN]
 
 	func max_strength() -> int:
+		if is_garage:
+			return GameData.integer("doors.garage_strength")
 		return GameData.integer("doors.window_strength" if is_window else "doors.strength")
 
 	func unlocked_from(position: Vector2) -> bool:
-		return interior or state == State.CLOSED or house.has_point(position)
+		return is_gate or interior or state == State.CLOSED or house.has_point(position)
 
 
-class KitchenStorage:
+class Storage:
 	const DRAWER_SIZE := Inventory.STORAGE_SIZE + 2
 	var rect: Rect2
 	var title: String
+	var house_index: int
 	var items: Array[Inventory.Stack] = []
+	var freezer: Array[Inventory.Stack] = []
+	var capacity: int
 
-	func _init(bounds: Rect2, name: String, products: Array[Inventory.Stack]) -> void:
+	func _init(bounds: Rect2, name: String, lot: int, products: Array[Inventory.Stack] = []) -> void:
 		rect = bounds
 		title = name
+		house_index = lot
 		items.assign(products)
-		items.resize(DRAWER_SIZE if is_drawer() else Inventory.STORAGE_SIZE)
+		if is_drawer():
+			items.resize(DRAWER_SIZE)
+		else:
+			items.resize(DRAWER_SIZE * 2 if is_wardrobe() else Inventory.STORAGE_SIZE)
+		match title:
+			"Холодильник":
+				capacity = GameData.integer("storage.fridge_grams")
+				freezer.resize(Inventory.STORAGE_SIZE)
+			"Кухонный шкаф":
+				capacity = GameData.integer("storage.kitchen_grams")
+			"Полка":
+				capacity = GameData.integer("storage.shelf_grams")
+			_:
+				capacity = GameData.integer("storage.wardrobe_grams")
 
 	func is_drawer() -> bool:
-		return title == "Кухонный ящик"
+		return title == "Кухонный шкаф"
+
+	func is_wardrobe() -> bool:
+		return title == "Шкаф"
+
+
+class TreeTarget:
+	var tree: Vector4
+
+	func _init(standing_tree: Vector4) -> void:
+		tree = standing_tree
 
 
 class GroundItem:
@@ -165,21 +223,32 @@ class RestPlace:
 	var rect: Rect2
 	var is_bed: bool
 	var back_at_bottom: bool
+	var is_chair: bool
 
-	func _init(bounds: Rect2, bed: bool, sofa_back_at_bottom := false) -> void:
+	func _init(bounds: Rect2, bed: bool, sofa_back_at_bottom := false, chair := false) -> void:
 		rect = bounds
 		is_bed = bed
 		back_at_bottom = sofa_back_at_bottom
+		is_chair = chair
 
 
-class Sink:
+class WaterSource:
+	enum Kind { SINK, TOILET, BATH }
 	var rect: Rect2
+	var kind: Kind
 
-	func _init(bounds: Rect2) -> void:
+	func _init(bounds: Rect2, fixture_kind := Kind.SINK) -> void:
 		rect = bounds
+		kind = fixture_kind
+
+	func source_name() -> String:
+		match kind:
+			Kind.TOILET: return "унитаза"
+			Kind.BATH: return "ванны"
+		return "раковины"
 
 
-class WindowClimb:
+class Climb:
 	var window: Opening
 	var origin: Vector2
 	var takeoff: Vector2
@@ -229,6 +298,8 @@ class Zombie:
 	var waypoint := 0
 	var path := PackedVector2Array()
 	var loot: Array[Inventory.Stack] = []
+	var former_player := false
+	var reanimate_at := -1.0
 	var heard_player := false
 	var breach: Opening
 	var door_hit_left := 0.0
@@ -241,7 +312,7 @@ class Zombie:
 	var blocked := false
 	var voice_left := 0.0
 	var growling := false
-	var climb: WindowClimb
+	var climb: Climb
 	var fall_left := 0.0
 	var fall_origin := Vector2.ZERO
 	var fall_facing := Vector2.RIGHT
@@ -283,7 +354,7 @@ class Zombie:
 		add_footwear_loot()
 
 	func visible_outfit() -> Vector4i:
-		if health > 0.0:
+		if health > 0.0 and not former_player:
 			return Clothing.appearance(outfit.x, outfit.y, clothing_condition.x, clothing_condition.y)
 		var shirt := loot[SHIRT_LOOT] if loot.size() > SHIRT_LOOT else null
 		var jeans := loot[JEANS_LOOT] if loot.size() > JEANS_LOOT else null
@@ -292,7 +363,7 @@ class Zombie:
 
 	func visible_shoes() -> int:
 		var pair := footwear
-		if health <= 0.0:
+		if health <= 0.0 or former_player:
 			var worn := loot[FOOTWEAR_LOOT] if loot.size() > FOOTWEAR_LOOT else null
 			pair = worn.product if worn != null else -1
 		match pair:
@@ -310,19 +381,36 @@ class Zombie:
 var rng := RandomNumberGenerator.new()
 var art := Art.new()
 var blunt_skill := BluntSkill.new()
+var edged_skill := BluntSkill.new()
 var sewing_skill := SewingSkill.new(SEWING_RULES)
+var woodworking_skill := WoodworkingSkill.new(WOODCUTTING_RULES)
+var running_skill := RunningSkill.new(GameData.section("running"))
+var strength_skill := StrengthSkill.new(GameData.section("strength"))
 var inventory := Inventory.new()
 var settings := Settings.new()
 var run_save := RunSave.new()
 var has_session := false
+var save_incompatible := false
 var settings_dirty := false
 var autosave_left := AUTOSAVE_SECONDS
 var round_state := RoundState.RUNNING
 var openings: Array[Opening] = []
-var containers: Array[KitchenStorage] = []
+var containers: Array[Storage] = []
+var kitchen_container_count := 0
+var original_opening_count := 0
+var residential_opening_count := 0
+var residential_container_count := 0
+var expanded_lots := true
+var garages: Array[Rect2] = []
+var garage_lots: Array[int] = []
+var property_fences: Array[Rect2] = []
+var climbable_fences := {}
+var property_walkways: Array[Rect2] = []
+var garage_driveways: Array[Rect2] = []
+var living_wardrobes: Array[Storage] = []
 var ground_items: Array[GroundItem] = []
 var rest_places: Array[RestPlace] = []
-var sinks: Array[Sink] = []
+var water_sources: Array[WaterSource] = []
 var interactables: Array[RefCounted] = []
 var zombies: Array[Zombie] = []
 const ZOMBIE_BUCKET_SIZE := 96.0
@@ -336,7 +424,8 @@ var kitchen_floors: Array[Rect2] = []
 var layout_seed := -1
 var window_rects := {}
 var walls: Array[Rect2] = []
-var furniture: Array[Rect2] = []
+var bathroom_floors: Array[Rect2] = []
+var pantry_floors: Array[Rect2] = []
 var yard_objects: Array[Rect2] = []
 var obstacles: Array[Rect2] = []
 var obstacle_buckets := {}
@@ -344,13 +433,16 @@ var navigation := AStarGrid2D.new()
 var breach_navigation := AStarGrid2D.new()
 
 var player_position := Vector2.ZERO
-var player_climb: WindowClimb
+var player_climb: Climb
 var camera_origin := PLAY_AREA.position
 var player_facing := Vector2.RIGHT
 var player_health := MAX_HEALTH
 var health_recovery_minutes := 0.0
 var health_recovery_fraction := 0.0
+var overload_damage_minutes := 0.0
+var overload_damage_fraction := 0.0
 var stamina := MAX_STAMINA
+var fatigue := 0.0
 var sprint_exhausted := false
 var resting_at: RestPlace
 var rest_exit_position := Vector2.ZERO
@@ -358,18 +450,24 @@ var hunger := 0.0
 var thirst := 0.0
 var deprivation_damage := 0.0
 var death_reason := ""
+var character_started_at := 0.0
+var zombies_killed := 0
 var spawn_left := 0.0
 var world_time := START_TIME
 var calendar_start := DEFAULT_CALENDAR_START
 var sleep_until := -1.0
+var sleep_on_ground := false
 var alarm_at := -1.0
 var player_flash := 0.0
 var player_stride := 0.0
 var player_step_distance := 0.0
 var integrity := MAX_INTEGRITY
+var held_product := Inventory.Product.CROWBAR
 var mouse_aim := false
 var attack_left := 0.0
+var attack_duration := 0.0
 var unarmed_left := 0.0
+var unarmed_duration := 0.0
 var stomping := false
 var stomp_contact := Vector2.ZERO
 var shove_pending := false
@@ -383,6 +481,16 @@ var clothing_target: Inventory.Stack
 var clothing_side := Inventory.Side.NONE
 var clothing_action := Inventory.ItemAction.TEAR
 var clothing_action_left := 0.0
+var clothing_action_duration := 0.0
+var saw_target: Inventory.Stack
+var saw_side := Inventory.Side.NONE
+var saw_left := 0.0
+var saw_duration := 0.0
+var chop_tree := Vector4.ZERO
+var chop_duration := 0.0
+var chop_left := 0.0
+var chop_impact_left := 0.0
+var chop_stroke_duration := 0.0
 var tear_amount := 0
 var nearby: RefCounted
 var window_menu_target: Opening
@@ -421,10 +529,13 @@ func _ready() -> void:
 	menu.sync_settings(settings.values)
 	inventory.nearby_stack_removed.connect(_remove_nearby_stack)
 	alarm_editor.alarm_changed.connect(_set_alarm)
-	minimap.configure(landscape, house_bounds, settlement_roads, SHELTER, PIXELS_PER_METER)
+	minimap.configure(landscape, house_bounds, garages, settlement_roads, PIXELS_PER_METER)
 	_restart()
-	has_session = run_save.load_run(self) or blunt_skill.level > 1 or blunt_skill.points > 0
-	menu.show_home(has_session)
+	has_session = run_save.load_run(self)
+	save_incompatible = not has_session and run_save.exists()
+	if not has_session and not save_incompatible:
+		has_session = blunt_skill.level > 1 or blunt_skill.points > 0
+	menu.show_home(has_session or save_incompatible)
 
 
 func _notification(what: int) -> void:
@@ -433,12 +544,16 @@ func _notification(what: int) -> void:
 
 
 func _open_menu() -> void:
+	_clear_clothing_action()
+	_stop_chopping()
+	_stop_sawing()
+	game_audio.stop_weather()
 	inventory.close()
 	window_menu_target = null
 	minimap.close()
 	alarm_editor.hide()
 	mouse_aim = false
-	menu.show_home(has_session)
+	menu.show_home(has_session or save_incompatible)
 	game_audio.play("click")
 	if _save_current_run() != OK:
 		menu.set_status("Не удалось сохранить вылазку.")
@@ -446,6 +561,9 @@ func _open_menu() -> void:
 
 
 func _continue_game() -> void:
+	if save_incompatible:
+		menu.set_status("Сохранение несовместимо с текущей версией игры.")
+		return
 	if has_session:
 		game_audio.play("click")
 		menu.hide()
@@ -457,6 +575,11 @@ func _new_game() -> void:
 		menu.set_status("Не удалось сбросить прогресс.")
 		return
 	sewing_skill.reset()
+	woodworking_skill.reset()
+	running_skill.reset()
+	strength_skill.reset()
+	edged_skill.restore_progress(1, 0)
+	save_incompatible = false
 	has_session = true
 	_continue_game()
 	_start_fresh_run()
@@ -468,16 +591,36 @@ func _start_fresh_run() -> void:
 		_show_notice("Не удалось сохранить вылазку.", 3.0)
 
 
+func _new_character() -> void:
+	if round_state != RoundState.DEAD:
+		return
+	if blunt_skill.reset_progress(false) != OK:
+		_show_notice("Не удалось сохранить нового персонажа.", 3.0)
+		return
+	sewing_skill.reset()
+	woodworking_skill.reset()
+	running_skill.reset()
+	strength_skill.reset()
+	edged_skill.restore_progress(1, 0)
+	_reset_character()
+	if _save_current_run() != OK:
+		_show_notice("Не удалось сохранить вылазку.", 3.0)
+	_update_view()
+
+
 func _save_current_run() -> Error:
 	autosave_left = AUTOSAVE_SECONDS
 	return run_save.save_run(self) if has_session else OK
 
 
 func _quit_game() -> void:
+	_clear_clothing_action()
+	_stop_chopping()
+	_stop_sawing()
 	var run_error := _save_current_run()
 	var settings_error := _save_settings()
 	if run_error != OK or settings_error != OK:
-		menu.show_home(has_session)
+		menu.show_home(has_session or save_incompatible)
 		menu.set_status("Не удалось сохранить данные. Повтори выход.")
 		interface.queue_redraw()
 		return
@@ -541,114 +684,227 @@ func _save_settings() -> Error:
 
 
 func _restart() -> void:
-	round_state = RoundState.RUNNING
-	_clear_clothing_action()
 	minimap.reset()
 	blood_stains.clear()
 	ground_items.clear()
-	player_position = SHELTER.get_center()
-	player_climb = null
-	player_facing = Vector2.RIGHT
-	player_health = MAX_HEALTH
-	health_recovery_minutes = 0.0
-	health_recovery_fraction = 0.0
-	stamina = MAX_STAMINA
-	sprint_exhausted = false
-	resting_at = null
-	hunger = 0.0
-	thirst = 0.0
-	deprivation_damage = 0.0
-	death_reason = ""
 	world_time = START_TIME
 	calendar_start = DEFAULT_CALENDAR_START
-	sleep_until = -1.0
-	alarm_at = -1.0
-	alarm_editor.hide()
 	spawn_left = _next_spawn_delay()
-	player_flash = 0.0
-	player_stride = 0.0
-	player_step_distance = 0.0
-	integrity = MAX_INTEGRITY
-	inventory.reset()
-	mouse_aim = false
-	attack_left = 0.0
-	unarmed_left = 0.0
-	shove_pending = false
-	impact_left = 0.0
-	if Inventory.required_food_count() > 0:
-		_show_notice("Обыщи кухни и принеси в укрытие все виды еды.", 4.0)
-	else:
-		_show_notice("Обыщи район и найди припасы.", 4.0)
 	_setup_houses(rng.randi())
-	inventory.equip_starting_clothes(layout_seed)
-	inventory.equip_starting_footwear()
 	_stock_drawer_loot()
 	_stock_sewing_supplies()
+	_stock_axes()
+	_stock_handsaws()
 	zombies.clear()
 	zombie_buckets.clear()
 	zombie_group_leaders.clear()
 	next_zombie_group = 1
 	zombie_group_left = 0.0
 	_update_obstacles()
+	_reset_character()
 	_spawn_zombies(int(ZOMBIE_RULES.start_random), true)
-	nearby = _nearest_interaction()
 	_update_view()
+
+
+func _reset_character() -> void:
+	round_state = RoundState.RUNNING
+	character_started_at = world_time
+	zombies_killed = 0
+	_clear_clothing_action()
+	_stop_chopping()
+	_stop_sawing()
+	player_position = _random_house_spawn()
+	player_climb = null
+	player_facing = Vector2.RIGHT
+	player_health = MAX_HEALTH
+	health_recovery_minutes = 0.0
+	health_recovery_fraction = 0.0
+	overload_damage_minutes = 0.0
+	overload_damage_fraction = 0.0
+	stamina = MAX_STAMINA
+	fatigue = 0.0
+	sprint_exhausted = false
+	resting_at = null
+	hunger = 0.0
+	thirst = 0.0
+	deprivation_damage = 0.0
+	death_reason = ""
+	sleep_until = -1.0
+	sleep_on_ground = false
+	alarm_at = -1.0
+	alarm_editor.hide()
+	player_flash = 0.0
+	player_stride = 0.0
+	player_step_distance = 0.0
+	_select_hand_item(Inventory.Product.CROWBAR)
+	inventory.reset()
+	mouse_aim = false
+	attack_left = 0.0
+	unarmed_left = 0.0
+	shove_pending = false
+	impact_left = 0.0
+	_show_notice("Обыщи район и найди припасы.", 4.0)
+	inventory.equip_starting_clothes(rng.randi())
+	inventory.equip_starting_footwear()
+	nearby = _nearest_interaction()
+
+
+func _random_house_spawn() -> Vector2:
+	if house_bounds.is_empty():
+		return SETTLEMENT_AREA.get_center()
+	var start := rng.randi_range(0, house_bounds.size() - 1)
+	var fallback := Vector2.INF
+	for i in range(house_bounds.size()):
+		var room := house_bounds[(start + i) % house_bounds.size()].grow(-30)
+		for y in range(int(room.position.y), int(room.end.y), 24):
+			for x in range(int(room.position.x), int(room.end.x), 24):
+				var candidate := Vector2(x, y)
+				if not _can_stand(candidate, PLAYER_RADIUS):
+					continue
+				if fallback == Vector2.INF:
+					fallback = candidate
+				if not zombies.any(func(zombie: Zombie) -> bool: return (zombie.health > 0 or zombie.reanimate_at >= 0) and zombie.position.distance_squared_to(candidate) < 96.0 ** 2):
+					return candidate
+	return fallback if fallback.is_finite() else house_bounds[start].get_center()
 
 
 func _settlement_bounds() -> Rect2:
 	var requested := GameData.rectangle("map.play_area")
 	var far_house := Rect2(HOUSE.position + Vector2(HOUSE_COLUMNS - 1, HOUSE_ROWS - 1) * LOT_SPACING, HOUSE.size)
-	var bounds := requested.merge(far_house.grow(90.0)).merge(SHELTER.grow(25.0))
+	var last_street := Rect2(230.0, FRONT_STREET_Y + (HOUSE_ROWS - 1) * LOT_SPACING.y, 1.0, FRONT_STREET_WIDTH + 24.0)
+	var bounds := requested.merge(far_house.grow(90.0)).merge(last_street)
 	var limit := GameData.number("map.grid_step") * 600.0
 	bounds.size = bounds.size.clamp(VIEW_AREA.size, Vector2.ONE * limit)
 	return bounds
 
 
-func _settlement_roads() -> Array[Rect2]:
+func _settlement_roads(spacing: Vector2) -> Array[Rect2]:
 	var bounds := SETTLEMENT_AREA
 	var roads: Array[Rect2] = [Rect2(57, bounds.position.y, 130, bounds.size.y)]
 	for row in range(HOUSE_ROWS):
-		roads.append(Rect2(230, 686 + row * LOT_SPACING.y, bounds.end.x - 230, 86))
+		roads.append(Rect2(230, FRONT_STREET_Y + row * spacing.y, bounds.end.x - 230, FRONT_STREET_WIDTH))
 	for column in range(HOUSE_COLUMNS - 1):
-		roads.append(Rect2(871 + column * LOT_SPACING.x, bounds.position.y, 106, bounds.size.y))
+		roads.append(Rect2(871 + column * spacing.x, bounds.position.y, 106, bounds.size.y))
 	return roads
 
 
-func _setup_houses(seed_value: int) -> void:
+func _setup_houses(seed_value: int, enlarge_lots := true, saved_garage_lots: Variant = null) -> void:
 	layout_seed = seed_value
+	expanded_lots = enlarge_lots
+	var spacing := LOT_SPACING if expanded_lots else BASE_LOT_SPACING
+	settlement_roads.assign(_settlement_roads(spacing))
 	window_menu_target = null
 	landscape.populate(seed_value)
 	var layout_rng := RandomNumberGenerator.new()
 	layout_rng.seed = seed_value
 	walls.clear()
-	furniture.clear()
+	bathroom_floors.clear()
+	pantry_floors.clear()
 	openings.clear()
 	containers.clear()
+	garages.clear()
+	garage_lots.clear()
+	property_fences.clear()
+	climbable_fences.clear()
+	property_walkways.clear()
+	garage_driveways.clear()
+	living_wardrobes.clear()
 	rest_places.clear()
-	sinks.clear()
+	water_sources.clear()
 	interactables.clear()
 	house_offsets.clear()
 	house_bounds.clear()
 	kitchen_floors.clear()
 	window_rects.clear()
 	yard_objects.clear()
+	var room_plans: Array[Dictionary] = []
+	var house_entries: Array[Array] = []
 	for row in range(HOUSE_ROWS):
 		for column in range(HOUSE_COLUMNS):
-			var offset := Vector2(column, row) * LOT_SPACING
+			var offset := Vector2(column, row) * spacing
 			var slot := Rect2(HOUSE.position + offset, HOUSE.size)
 			if SETTLEMENT_AREA.encloses(slot):
 				var plan := _legacy_house(offset, slot) if seed_value == -1 else HouseLayout.generate(slot, layout_rng)
 				house_offsets.append(offset)
 				_add_house(plan, (row + column) % 2 == 1)
+				room_plans.append(plan.rooms)
+				house_entries.append([plan.doors[0], plan.doors[2]])
+	original_opening_count = openings.size()
+	kitchen_container_count = containers.size()
+	for i in range(room_plans.size()):
+		_add_house_rooms(room_plans[i], i)
+	residential_opening_count = openings.size()
+	residential_container_count = containers.size()
+	var garage_rng := RandomNumberGenerator.new()
+	garage_rng.seed = hash([seed_value, 7061])
+	if saved_garage_lots is Array:
+		garage_lots.assign(saved_garage_lots)
+	else:
+		var lots := range(house_bounds.size())
+		var count := roundi(lots.size() * GameData.number("map.garage_chance") / 100.0)
+		for _i in range(count):
+			garage_lots.append(lots.pop_at(garage_rng.randi_range(0, lots.size() - 1)))
+		garage_lots.sort()
+	var garage_doors := {}
+	for i in garage_lots:
+		if i < house_bounds.size():
+			garage_rng.seed = hash([seed_value, i, 70])
+			var lot := _property_bounds(i, spacing)
+			var garage := HouseLayout.garage(house_bounds[i], expanded_lots, garage_rng.randi_range(1, 3), lot.position.x + 46.0)
+			_add_garage(garage, i)
+			garage_doors[i] = garage.door
+	for i in range(house_bounds.size()):
+		var lot := _property_bounds(i, spacing)
+		var row := roundi(house_offsets[i].y / spacing.y)
+		var entries: Array[Rect2] = []
+		entries.assign(house_entries[i])
+		var access := HouseLayout.property_access(lot, house_bounds[i], entries, garage_doors.get(i, Rect2()), settlement_roads[1 + row].position.y)
+		property_fences.append_array(access.fences)
+		for fence: Rect2 in access.fences:
+			climbable_fences[fence] = true
+		property_walkways.append_array(access.paths)
+		for gate_rect: Rect2 in access.gates:
+			var gate := Opening.new(gate_rect, false, lot)
+			gate.is_gate = true
+			climbable_fences[gate_rect] = true
+			openings.append(gate)
+		if access.driveway.has_area():
+			garage_driveways.append(access.driveway)
+	yard_objects = yard_objects.filter(func(rect: Rect2) -> bool:
+		return not property_walkways.any(func(path: Rect2) -> bool: return rect.intersects(path))
+	)
 	interactables.append_array(openings)
 	interactables.append_array(containers)
 	interactables.append_array(rest_places)
-	interactables.append_array(sinks)
+	interactables.append_array(water_sources)
+
+
+func _property_bounds(index: int, spacing: Vector2) -> Rect2:
+	var offset := house_offsets[index]
+	var row := roundi(offset.y / spacing.y)
+	var column := roundi(offset.x / spacing.x)
+	var side_street := 1 + HOUSE_ROWS + column
+	var west := settlement_roads[side_street - 1].end.x if column > 0 else settlement_roads[0].end.x
+	var east := settlement_roads[side_street].position.x if column < HOUSE_COLUMNS - 1 else SETTLEMENT_AREA.end.x
+	var north := settlement_roads[row].end.y if row > 0 else SETTLEMENT_AREA.position.y
+	var south := settlement_roads[row + 1].position.y
+	var top := maxf(north + 12.0, (HOUSE.position + offset).y - 62.0)
+	return Rect2(west + 8.0, top, east - west - 20.0, south - 12.0 - top)
+
+
+func _add_garage(plan: Dictionary, house_index: int) -> void:
+	garages.append(plan.bounds)
+	walls.append_array(plan.walls)
+	openings.append(Opening.new(plan.door, false, plan.bounds, false, true))
+	openings.append(Opening.new(plan.window, true, plan.bounds))
+	window_rects[plan.window] = true
+	for shelf: Rect2 in plan.shelves:
+		containers.append(Storage.new(shelf, "Полка", house_index))
 
 
 func _legacy_house(offset: Vector2, house: Rect2) -> Dictionary:
 	var plan := {"house": house, "kitchen": Rect2(house.position + Vector2(235, 14), house.size - Vector2(249, 28))}
-	for field in ["walls", "doors", "windows", "furniture", "yard", "storage"]:
+	for field in ["walls", "doors", "windows", "yard", "storage"]:
 		var entries := GameData.rectangles("house." + field)
 		for i in range(entries.size()):
 			entries[i].position += offset
@@ -657,19 +913,21 @@ func _legacy_house(offset: Vector2, house: Rect2) -> Dictionary:
 		var rect := GameData.rectangle("house." + field)
 		rect.position += offset
 		plan[field] = rect
+	plan.sofa = Rect2(house.position + Vector2(14, 46), Vector2(78, 38))
+	plan.rooms = HouseLayout.service_rooms(house, 221.0, false)
 	return plan
 
 
 func _add_house(plan: Dictionary, alternate: bool) -> void:
 	var house: Rect2 = plan.house
+	var house_index := house_bounds.size()
 	house_bounds.append(house)
 	kitchen_floors.append(plan.kitchen)
 	yard_objects.append_array(plan.yard)
 	walls.append_array(plan.walls)
-	furniture.append_array(plan.furniture)
 	rest_places.append(RestPlace.new(plan.sofa, false, plan.get("sofa_back_at_bottom", false)))
 	rest_places.append(RestPlace.new(plan.bed, true))
-	sinks.append(Sink.new(plan.sink))
+	water_sources.append(WaterSource.new(plan.sink))
 	for i in range(plan.doors.size()):
 		openings.append(Opening.new(plan.doors[i], false, house, i == 1))
 	for window: Rect2 in plan.windows:
@@ -684,10 +942,26 @@ func _add_house(plan: Dictionary, alternate: bool) -> void:
 	]
 	var supplies := [[sandwich if alternate else soda], fridge, [soda if alternate else sandwich]]
 	for i in range(plan.storage.size()):
-		var label := "Холодильник" if i == 1 else "Кухонный ящик"
+		var label := "Холодильник" if i == 1 else "Кухонный шкаф"
 		var products: Array[Inventory.Stack] = []
 		products.assign(supplies[i])
-		containers.append(KitchenStorage.new(plan.storage[i], label, products))
+		containers.append(Storage.new(plan.storage[i], label, house_index, products))
+
+
+func _add_house_rooms(plan: Dictionary, house_index: int) -> void:
+	bathroom_floors.append(plan.bath_floor)
+	walls.append_array(plan.walls)
+	for door: Rect2 in plan.doors:
+		openings.append(Opening.new(door, false, house_bounds[house_index], true))
+	water_sources.append(WaterSource.new(plan.toilet, WaterSource.Kind.TOILET))
+	water_sources.append(WaterSource.new(plan.bath, WaterSource.Kind.BATH))
+	rest_places.append(RestPlace.new(plan.armchair, false, false, true))
+	var wardrobe := Storage.new(plan.living_wardrobe, "Шкаф", house_index)
+	living_wardrobes.append(wardrobe)
+	containers.append(wardrobe)
+	if plan.pantry_floor.has_area():
+		pantry_floors.append(plan.pantry_floor)
+		containers.append(Storage.new(plan.pantry_wardrobe, "Шкаф", house_index))
 
 
 func _food_stack(product: int) -> Inventory.Stack:
@@ -703,14 +977,14 @@ func _roll_item_loot(product: int) -> bool:
 
 
 func _stock_drawer_loot() -> void:
-	var drawers: Array[KitchenStorage] = []
+	var drawers: Array[Storage] = []
 	for fixture in containers:
 		if fixture.is_drawer() and fixture.items.has(null):
 			drawers.append(fixture)
 	var watch_drawers := drawers.duplicate()
 	for product in [Inventory.Product.ANALOG_WATCH, Inventory.Product.DIGITAL_WATCH]:
 		if not watch_drawers.is_empty() and _roll_item_loot(product):
-			var drawer: KitchenStorage = watch_drawers.pop_at(rng.randi_range(0, watch_drawers.size() - 1))
+			var drawer: Storage = watch_drawers.pop_at(rng.randi_range(0, watch_drawers.size() - 1))
 			drawer.items[drawer.items.find(null)] = Inventory.Stack.new(product, 1)
 	for drawer in watch_drawers:
 		if rng.randf() < DRAWER_WATCH_CHANCE:
@@ -722,13 +996,53 @@ func _stock_drawer_loot() -> void:
 
 
 func _stock_sewing_supplies() -> void:
+	for wardrobe in containers:
+		if not wardrobe.is_wardrobe():
+			continue
+		for product in [Inventory.Product.NEEDLE, Inventory.Product.THREAD]:
+			var slot := wardrobe.items.find(null)
+			if slot >= 0 and _roll_item_loot(product):
+				wardrobe.items[slot] = Inventory.Stack.new(product, 1)
+
+
+func _stock_axes() -> void:
+	for fixture in containers:
+		if fixture.is_wardrobe() or fixture.title == "Полка":
+			_stock_hand_item(fixture, Inventory.Product.AXE)
+
+
+func _stock_handsaws() -> void:
+	for fixture in containers:
+		if fixture.title == "Полка":
+			_stock_hand_item(fixture, Inventory.Product.HANDSAW)
+
+
+func _stock_hand_item(fixture: Storage, product: int) -> void:
+	var grams := int(Inventory.item(product).grams)
+	for stack in fixture.items:
+		grams += Inventory.stack_weight(stack)
+	if grams > fixture.capacity or not _roll_item_loot(product):
+		return
+	var item := Inventory.Stack.new(product, 1)
+	var slot := fixture.items.find(null)
+	if slot >= 0:
+		fixture.items[slot] = item
+	else:
+		fixture.items.append(item)
+
+
+func _move_kitchen_sewing_supplies() -> void:
 	for drawer in containers:
 		if not drawer.is_drawer():
 			continue
-		for product in [Inventory.Product.NEEDLE, Inventory.Product.THREAD]:
-			var slot := drawer.items.find(null)
-			if slot >= 0 and _roll_item_loot(product):
-				drawer.items[slot] = Inventory.Stack.new(product, 1)
+		var wardrobe := living_wardrobes[drawer.house_index]
+		for i in range(drawer.items.size()):
+			var stack := drawer.items[i]
+			if stack != null and Inventory.has_sewing_charge(stack.product):
+				var slot := wardrobe.items.find(null)
+				if slot >= 0:
+					wardrobe.items[slot] = stack
+					drawer.items[i] = null
 
 
 func _roll_watch() -> Inventory.Stack:
@@ -749,6 +1063,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.physical_keycode == KEY_ESCAPE or event.keycode == KEY_ESCAPE:
 			if menu.visible:
 				menu.handle_escape()
+			elif chop_tree.w > 0.0:
+				_stop_chopping()
+				_show_notice("Рубка отменена.", 1.8)
+			elif saw_target != null:
+				_stop_sawing()
+				_show_notice("Распил отменён.", 1.8)
 			elif clothing_target != null:
 				var message := "Починка отменена." if clothing_action == Inventory.ItemAction.REPAIR else "Разбор одежды отменён."
 				_clear_clothing_action()
@@ -766,7 +1086,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			else:
 				_open_menu()
 			return
-	if menu.visible or alarm_editor.visible or player_climb != null or clothing_target != null:
+	if menu.visible or alarm_editor.visible or player_climb != null or clothing_target != null or chop_tree.w > 0.0 or saw_target != null:
+		return
+	if sleep_on_ground:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_M:
 		if minimap.visible:
@@ -806,7 +1128,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_RIGHT:
 				if local_event.pressed and round_state == RoundState.RUNNING:
 					if inventory.visible:
-						inventory.open_item_menu(local_event.position, VIEW_AREA)
+						inventory.open_item_menu(local_event.position, VIEW_AREA, held_product == Inventory.Product.HANDSAW)
 					elif sleep_until < 0.0:
 						if not _open_corpse_at(local_event.position):
 							_open_window_menu(local_event.position)
@@ -818,8 +1140,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					elif not inventory.storage_title.is_empty() and inventory.list_rect(Inventory.Side.STORAGE).has_point(local_event.position):
 						inventory.scroll_storage(steps)
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.physical_keycode == KEY_R or (round_state != RoundState.RUNNING and event.keycode == KEY_ENTER):
-			_start_fresh_run()
+		if round_state == RoundState.DEAD and (event.physical_keycode == KEY_R or event.keycode == KEY_ENTER):
+			_new_character()
 		elif round_state == RoundState.RUNNING:
 			if event.physical_keycode == KEY_B:
 				_toggle_player_page(Inventory.Page.PACK)
@@ -829,6 +1151,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_player_page(Inventory.Page.EQUIPMENT)
 			elif event.physical_keycode == KEY_E:
 				_interact()
+			elif event.physical_keycode == KEY_V and not inventory.visible:
+				_vault_property_fence()
 			elif event.physical_keycode == KEY_F and not inventory.visible:
 				_toggle_sleep()
 			elif event.physical_keycode == KEY_SPACE and not inventory.visible:
@@ -842,7 +1166,7 @@ func _mouse_button(event: InputEventMouseButton) -> void:
 			_select_item_menu(mouse)
 		return
 	if event.pressed and round_state != RoundState.RUNNING and END_BUTTON.has_point(mouse):
-		_start_fresh_run()
+		_new_character()
 	elif round_state == RoundState.RUNNING:
 		if event.pressed and Inventory.PACK_BUTTON.has_point(mouse):
 			_toggle_player_page(Inventory.Page.PACK)
@@ -856,11 +1180,17 @@ func _mouse_button(event: InputEventMouseButton) -> void:
 					inventory.close()
 				elif inventory.page == Inventory.Page.EQUIPMENT and inventory.has_watch(true) and Inventory.ALARM_BUTTON.has_point(mouse):
 					_open_alarm_editor()
+				elif inventory.select_storage_tab(mouse):
+					interface.queue_redraw()
 				elif inventory.nearby_open and inventory.toggle_nearby_group_at(mouse):
 					interface.queue_redraw()
 				else:
 					inventory.start_drag(mouse)
 			else:
+				if inventory.drag_side == Inventory.Side.PACK and inventory.page == Inventory.Page.EQUIPMENT and inventory.slot_at(Inventory.Side.EQUIPMENT, mouse) == Inventory.WEAPON_SLOT and Inventory.is_hand_item(inventory.dragged_stack().product):
+					_equip_pack_hand_item(inventory.drag_index)
+					inventory.cancel_drag()
+					return
 				if inventory.drag_side == Inventory.Side.PACK and VIEW_AREA.has_point(mouse) and not Inventory.FRAME.has_point(mouse):
 					_drop_pack_item(inventory.drag_index)
 					inventory.cancel_drag()
@@ -869,7 +1199,7 @@ func _mouse_button(event: InputEventMouseButton) -> void:
 					Inventory.Drop.TOO_HEAVY:
 						_show_notice("Эта стопка не помещается по весу.", 2.4)
 					Inventory.Drop.PARTIAL:
-						_show_notice("Подобрана только часть стопки." if inventory.nearby_open else "Часть стопки осталась в контейнере.", 2.4)
+						_show_notice("Перемещена только часть стопки.", 2.4)
 				_refresh_nearby_search()
 		elif event.pressed and VIEW_AREA.has_point(mouse):
 			mouse_aim = true
@@ -891,14 +1221,17 @@ func _select_item_menu(mouse: Vector2) -> void:
 		inventory.menu_stack = null
 		return
 	var row := floori((mouse.y - inventory.menu_rect.position.y) / Inventory.ITEM_MENU_ROW_HEIGHT)
-	var action: Inventory.ItemAction = inventory.menu_actions()[row]
-	var garment := inventory.menu_stack
+	var action: Inventory.ItemAction = inventory.menu_actions(held_product == Inventory.Product.HANDSAW)[row]
+	var stack := inventory.menu_stack
 	var side := inventory.menu_side
 	inventory.menu_stack = null
 	if action == Inventory.ItemAction.TEAR or action == Inventory.ItemAction.REPAIR:
-		_start_clothing_action(garment, side, action)
+		_start_clothing_action(stack, side, action)
 		return
-	var index := inventory.pack.find(garment)
+	if action == Inventory.ItemAction.SAW:
+		_start_sawing(stack, side)
+		return
+	var index := inventory.pack.find(stack)
 	if index < 0:
 		return
 	match action:
@@ -925,6 +1258,9 @@ func _start_clothing_action(garment: Inventory.Stack, side: int, action: Invento
 	clothing_target = garment
 	clothing_side = side
 	clothing_action = action
+	clothing_action_duration = clothing_action_left
+	if action == Inventory.ItemAction.TEAR:
+		game_audio.start_cloth_tear()
 
 
 func _roll_fabric_yield(durability: int) -> int:
@@ -940,9 +1276,12 @@ func _roll_fabric_yield(durability: int) -> int:
 
 
 func _clear_clothing_action() -> void:
+	if clothing_target != null and clothing_action == Inventory.ItemAction.TEAR:
+		game_audio.stop_cloth_tear()
 	clothing_target = null
 	clothing_side = Inventory.Side.NONE
 	clothing_action_left = 0.0
+	clothing_action_duration = 0.0
 	tear_amount = 0
 
 
@@ -1006,13 +1345,8 @@ func _ground_drop_position() -> Vector2:
 
 func _use_pack_item(index: int) -> void:
 	var product := inventory.pack[index].product
-	if product == Inventory.Product.CROWBAR:
-		if integrity > 0:
-			_show_notice("Запасная монтировка заменяет сломанную.", 2.0)
-			return
-		inventory.take_one_from_pack(index)
-		integrity = MAX_INTEGRITY
-		_show_notice("Запасная монтировка взята в руки.", 2.0)
+	if Inventory.is_hand_item(product):
+		_equip_pack_hand_item(index)
 		return
 	if not Inventory.is_food(product):
 		return
@@ -1026,6 +1360,47 @@ func _use_pack_item(index: int) -> void:
 	_show_notice("%s · %s" % [action, food.name], 2.0)
 
 
+func _equip_pack_hand_item(index: int) -> void:
+	if attack_left > 0.0 or unarmed_left > 0.0:
+		return
+	var incoming := inventory.pack[index]
+	var outgoing := _held_stack()
+	if outgoing != null:
+		var weight_change := Inventory.stack_weight(outgoing) - Inventory.stack_weight(incoming)
+		if inventory.weight() + weight_change > Inventory.weight_limit():
+			_show_notice("Предмет в руках не помещается в рюкзак по весу.", 2.2)
+			return
+	inventory.remove_pack_stack(index)
+	if outgoing != null:
+		inventory.take_into_pack(outgoing)
+	_select_hand_item(incoming.product, incoming.variant if incoming.variant > 0 else -1)
+	_show_notice("В руках · %s" % Inventory.display_name(incoming), 2.0)
+
+
+func _held_stack() -> Inventory.Stack:
+	if held_product == Inventory.Product.HANDSAW or integrity > 0:
+		return Inventory.Stack.new(held_product, 1, integrity)
+	return null
+
+
+func _select_hand_item(product: int, condition := -1) -> void:
+	held_product = product
+	var armed := Inventory.is_weapon(product)
+	WEAPON_RULES = Inventory.item(product if armed else Inventory.Product.CROWBAR)
+	MAX_INTEGRITY = int(WEAPON_RULES.durability)
+	LOW_INTEGRITY = roundi(MAX_INTEGRITY * float(WEAPON_RULES.low_durability) / 100.0)
+	ATTACK_RANGE = float(WEAPON_RULES.range)
+	ATTACK_TIME = float(WEAPON_RULES.cooldown)
+	SWING_COST = float(WEAPON_RULES.stamina_cost)
+	WEAPON_DAMAGE = int(WEAPON_RULES.damage)
+	WEAPON_DOOR_DAMAGE = int(WEAPON_RULES.door_damage)
+	integrity = clampi(MAX_INTEGRITY if condition < 0 else condition, 0, MAX_INTEGRITY) if armed else 0
+
+
+func weapon_skill() -> BluntSkill:
+	return edged_skill if WEAPON_RULES.type == Inventory.EDGED_WEAPON else blunt_skill
+
+
 func _physics_process(delta: float) -> void:
 	if menu.visible:
 		return
@@ -1033,7 +1408,7 @@ func _physics_process(delta: float) -> void:
 		interface.queue_redraw()
 		return
 
-	var direction := Vector2.ZERO if inventory.visible or minimap.visible else _movement_input()
+	var direction := Vector2.ZERO if inventory.visible or minimap.visible or chop_tree.w > 0.0 or sleep_on_ground else _movement_input()
 	if sleep_until >= 0.0 and direction != Vector2.ZERO:
 		_stand_up()
 	if sleep_until >= 0.0:
@@ -1041,12 +1416,11 @@ func _physics_process(delta: float) -> void:
 	else:
 		_simulate(delta, direction, Input.is_physical_key_pressed(KEY_SHIFT))
 
-	if round_state == RoundState.RUNNING and SHELTER.has_point(player_position) and inventory.has_required_food():
-		inventory.close()
-		round_state = RoundState.ESCAPED
 	if round_state != RoundState.RUNNING:
 		minimap.close()
 	_advance_clothing_action(delta)
+	_advance_chopping(delta)
+	_advance_sawing(delta)
 	nearby = _nearest_interaction()
 	_update_view()
 	autosave_left -= delta
@@ -1061,20 +1435,27 @@ func _simulate(delta: float, direction: Vector2, wants_to_run: bool) -> void:
 	impact_left = maxf(0.0, impact_left - delta)
 	notice_left = maxf(0.0, notice_left - delta)
 	player_flash = maxf(0.0, player_flash - delta)
+	world_time += delta
+	_recover_fatigue(delta)
 	_update_needs(delta)
 	if round_state == RoundState.DEAD:
 		shove_pending = false
-		world_time += delta
 		return
 	_update_health_recovery(delta)
-	if shove_pending and unarmed_left <= UNARMED_TIME * (1.0 - SHOVE_CONTACT):
+	var load_level := Inventory.overload_level(inventory.weight())
+	_update_overload_damage(delta, load_level)
+	if round_state == RoundState.DEAD:
+		return
+	if shove_pending and unarmed_left <= unarmed_duration * (1.0 - SHOVE_CONTACT):
 		shove_pending = false
 		_resolve_shove()
 	_advance_spawns(delta)
-	world_time += delta
+	_reanimate_players()
 	_check_alarm()
 	for opening in openings:
 		opening.flash = maxf(0.0, opening.flash - delta)
+		if opening.is_garage:
+			opening.garage_lift = move_toward(opening.garage_lift, 1.0 if opening.state == Opening.State.OPEN else 0.0, delta * 2.25)
 
 	if player_climb != null:
 		if player_climb.advance(delta):
@@ -1083,7 +1464,7 @@ func _simulate(delta: float, direction: Vector2, wants_to_run: bool) -> void:
 				game_audio.play_step(false, player_position)
 			player_climb = null
 	else:
-		_move_player(Vector2.ZERO if unarmed_left > 0.0 else direction, wants_to_run, delta)
+		_move_player(Vector2.ZERO if unarmed_left > 0.0 else direction, wants_to_run, delta, load_level)
 	if resting_at == null and player_climb == null and unarmed_left <= 0.0:
 		camera_origin = _camera_position()
 		var aim := player_position.direction_to(_to_world(get_local_mouse_position())) if mouse_aim else direction
@@ -1120,10 +1501,14 @@ func _advance_sleep(delta: float) -> void:
 		remaining -= step
 	if sleep_until >= 0.0 and sleep_until - world_time < 0.0001:
 		world_time = sleep_until
-		_wake_up("Наступило утро.")
+		if sleep_on_ground:
+			fatigue = 0.0
+			_wake_up()
+		else:
+			_wake_up("Наступило утро.")
 
 
-func _move_player(direction: Vector2, wants_to_run: bool, delta: float) -> void:
+func _move_player(direction: Vector2, wants_to_run: bool, delta: float, load_level: int) -> void:
 	if direction != Vector2.ZERO:
 		_stand_up()
 	if stamina >= STAMINA_TO_RESUME_RUN:
@@ -1132,11 +1517,18 @@ func _move_player(direction: Vector2, wants_to_run: bool, delta: float) -> void:
 	var previous := player_position
 	var terrain_speed := landscape.movement_factor(previous) if direction != Vector2.ZERO else 1.0
 	if direction != Vector2.ZERO:
-		var speed := WALK_SPEED * (2.0 if running else 1.0)
+		var speed := WALK_SPEED * running_skill.speed_multiplier() * (2.0 if running else 1.0)
+		speed /= float(LOAD_SPEED_DIVISORS[load_level])
 		player_position = _move(previous, direction * speed * terrain_speed * delta, PLAYER_RADIUS)
 	var moved := player_position.distance_squared_to(previous) > 0.0001
-	if running and moved:
-		_spend_stamina(RUN_DRAIN * delta)
+	var penalty_multiplier := strength_skill.overload_penalty_multiplier() if moved and load_level > 0 else 1.0
+	if moved and (running or load_level > 0):
+		var drain := float(LOAD_RUN_DRAIN[load_level] if running else LOAD_WALK_DRAIN[load_level])
+		var base_drain := 1.0 if running else 0.0
+		drain = lerpf(base_drain, drain, penalty_multiplier)
+		_spend_stamina(RUN_DRAIN * drain * delta)
+		if running and running_skill.record_running(delta):
+			_show_notice("Бег · уровень %d" % running_skill.level, 2.4)
 	elif attack_left <= 0.0:
 		var rate := WALK_RECOVERY if moved else STAND_RECOVERY
 		if resting_at != null:
@@ -1150,6 +1542,11 @@ func _move_player(direction: Vector2, wants_to_run: bool, delta: float) -> void:
 			player_step_distance -= interval
 			game_audio.play_step(false, player_position, running)
 			_emit_player_noise(player_position, GameData.number("player.run_noise" if running else "player.walk_noise"))
+		var fatigue_rate: float = FATIGUE_RULES.run_per_hour if running else FATIGUE_RULES.walk_per_hour
+		var fatigue_multiplier := lerpf(1.0, float(LOAD_FATIGUE_MULTIPLIERS[load_level]), penalty_multiplier)
+		_add_fatigue(fatigue_rate * fatigue_multiplier * delta / HOUR_DURATION)
+		if strength_skill.record_loaded_movement(delta, load_level, running):
+			_show_notice("Сила · уровень %d" % strength_skill.level, 2.4)
 	else:
 		player_stride = 0.0
 
@@ -1158,6 +1555,48 @@ func _spend_stamina(amount: float) -> void:
 	stamina = maxf(0.0, stamina - amount)
 	if stamina == 0.0:
 		sprint_exhausted = true
+
+
+func _add_fatigue(amount: float) -> void:
+	fatigue = minf(100.0, fatigue + amount)
+	if fatigue < 100.0 or sleep_until >= 0.0:
+		return
+	sleep_on_ground = true
+	sleep_until = world_time + float(FATIGUE_RULES.sleep_hours) * HOUR_DURATION
+	attack_left = 0.0
+	unarmed_left = 0.0
+	shove_pending = false
+	player_stride = 0.0
+	mouse_aim = false
+	inventory.close()
+	minimap.close()
+	window_menu_target = null
+	_clear_clothing_action()
+	_stop_chopping()
+	_stop_sawing()
+	_show_notice("Ты заснул от усталости.", 2.4)
+
+
+func _recover_fatigue(delta: float) -> void:
+	if sleep_until >= 0.0:
+		fatigue = maxf(0.0, fatigue - 100.0 * delta / (float(FATIGUE_RULES.sleep_hours) * HOUR_DURATION))
+		if fatigue < 0.000001:
+			fatigue = 0.0
+	elif resting_at != null and not resting_at.is_bed:
+		var minutes := delta * 60.0 / HOUR_DURATION
+		fatigue = maxf(0.0, fatigue - minutes / float(FATIGUE_RULES.seat_minutes_per_point))
+
+
+func fatigue_level() -> int:
+	if fatigue >= float(FATIGUE_RULES.severe_threshold):
+		return 2
+	return 1 if fatigue >= float(FATIGUE_RULES.mild_threshold) else 0
+
+
+func _fatigue_attack_multiplier() -> float:
+	if fatigue > float(FATIGUE_RULES.severe_threshold):
+		return FATIGUE_RULES.severe_attack_multiplier
+	return float(FATIGUE_RULES.mild_attack_multiplier) if fatigue > float(FATIGUE_RULES.mild_threshold) else 1.0
 
 
 func need_level(value: float) -> int:
@@ -1191,6 +1630,25 @@ func _update_health_recovery(delta: float) -> void:
 		health_recovery_minutes = 0.0
 
 
+func _update_overload_damage(delta: float, load_level: int) -> void:
+	if load_level < 3:
+		overload_damage_minutes = 0.0
+		return
+	overload_damage_minutes += delta * 60.0 / HOUR_DURATION
+	var interval: float = OVERLOAD_RULES.damage_interval_minutes
+	var ticks := floori((overload_damage_minutes + 1.0e-8) / interval)
+	if ticks == 0:
+		return
+	overload_damage_minutes = maxf(0.0, overload_damage_minutes - ticks * interval)
+	var damage := MAX_HEALTH * float(OVERLOAD_RULES.damage_percent) / 100.0
+	var loss := overload_damage_fraction + ticks * damage * strength_skill.overload_penalty_multiplier()
+	var whole := floori(loss + 1.0e-8)
+	overload_damage_fraction = maxf(0.0, loss - whole)
+	player_health = maxi(0, player_health - whole)
+	if player_health == 0:
+		_kill_player("Герой погиб от перегруза.")
+
+
 func _update_needs(delta: float) -> void:
 	hunger = minf(100.0, hunger + HUNGER_PER_SECOND * delta)
 	thirst = minf(100.0, thirst + THIRST_PER_SECOND * delta)
@@ -1203,12 +1661,69 @@ func _update_needs(delta: float) -> void:
 	deprivation_damage -= damage
 	player_health = maxi(0, player_health - damage)
 	if player_health == 0:
-		player_climb = null
-		death_reason = "Герой погиб от обезвоживания." if thirst >= 100.0 else "Герой погиб от голода."
-		round_state = RoundState.DEAD
-		_stand_up()
-		inventory.close()
-		alarm_editor.hide()
+		_kill_player("Герой погиб от обезвоживания." if thirst >= 100.0 else "Герой погиб от голода.")
+
+
+func _kill_player(reason: String) -> void:
+	if round_state == RoundState.DEAD:
+		return
+	_stand_up()
+	player_climb = null
+	round_state = RoundState.DEAD
+	player_health = 0
+	death_reason = reason
+	shove_pending = false
+	_clear_clothing_action()
+	_stop_chopping()
+	_stop_sawing()
+	minimap.close()
+	alarm_editor.hide()
+	window_menu_target = null
+	var body := Zombie.new(player_position, _zombie_random_range(ZOMBIE_RULES.speed_min, ZOMBIE_RULES.speed_max),
+		_roll_combat_stat(ZOMBIE_HEALTH, ZOMBIE_RULES.health_deviation))
+	body.health = 0
+	body.facing = player_facing
+	body.former_player = true
+	body.roams_alone = true
+	body.reanimate_at = world_time + REANIMATION_MINUTES * DAY_DURATION / 1440.0
+	body.loot.resize(Inventory.STORAGE_SIZE)
+	body.loot[Zombie.SHIRT_LOOT] = inventory.equipment[Inventory.BODY_SLOT]
+	body.loot[Zombie.JEANS_LOOT] = inventory.equipment[Inventory.LEGS_SLOT]
+	body.loot[Zombie.FOOTWEAR_LOOT] = inventory.equipment[Inventory.FOOTWEAR_SLOT]
+	for i in range(inventory.equipment.size()):
+		if i not in [Inventory.BODY_SLOT, Inventory.LEGS_SLOT, Inventory.FOOTWEAR_SLOT] and inventory.equipment[i] != null:
+			body.loot.append(inventory.equipment[i])
+	body.loot.append_array(inventory.pack)
+	var held := _held_stack()
+	if held != null:
+		body.loot.append(held)
+	inventory.reset()
+	zombies.append(body)
+
+
+func _reanimate_players() -> void:
+	for zombie in zombies:
+		if zombie.reanimate_at < 0.0 or world_time < zombie.reanimate_at:
+			continue
+		if not _can_stand(zombie.position, ZOMBIE_RADIUS):
+			for offset in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+				var candidate: Vector2 = zombie.position + offset * 32.0
+				if _can_stand(candidate, ZOMBIE_RADIUS):
+					zombie.position = candidate
+					break
+		zombie.reanimate_at = -1.0
+		zombie.health = zombie.max_health
+		zombie.fall_origin = zombie.position
+		zombie.fall_facing = zombie.facing
+		zombie.rise_left = ZOMBIE_RISE_TIME
+		if inventory.nearby_open:
+			inventory.cancel_drag()
+			inventory.menu_stack = null
+			_refresh_nearby_search()
+
+
+func lived_minutes() -> int:
+	return floori(maxf(0.0, world_time - character_started_at) * 1440.0 / DAY_DURATION + 1e-7)
 
 
 func _next_spawn_delay() -> float:
@@ -1260,7 +1775,7 @@ func _spawn_zombie(bounds: Rect2, near_position := Vector2.INF, solitary := fals
 				continue
 		if position.distance_squared_to(player_position) < MIN_SPAWN_DISTANCE * MIN_SPAWN_DISTANCE:
 			continue
-		if SHELTER.grow(ZOMBIE_RULES.shelter_margin).has_point(position) or not _can_stand(position, ZOMBIE_RADIUS):
+		if not _can_stand(position, ZOMBIE_RADIUS):
 			continue
 		if _inside_house(position):
 			continue
@@ -1324,6 +1839,9 @@ func _wear_clothing_on_hit(zone: int) -> String:
 func _inside_house(position: Vector2) -> bool:
 	for house in house_bounds:
 		if house.has_point(position):
+			return true
+	for garage in garages:
+		if garage.has_point(position):
 			return true
 	return false
 
@@ -1402,7 +1920,7 @@ func _wander_zombie_goal(zombie: Zombie, leader: Zombie, delta: float) -> Vector
 		zombie.repath = 0.0
 		for i in range(12):
 			var point := zombie.position + Vector2.from_angle(rng.randf_range(0.0, TAU)) * rng.randf_range(radius * 0.35, radius)
-			if bounds.has_point(point) and not SHELTER.grow(24.0).has_point(point) and not _inside_house(point) and _can_stand(point, ZOMBIE_RADIUS):
+			if bounds.has_point(point) and not _inside_house(point) and _can_stand(point, ZOMBIE_RADIUS):
 				zombie.wander_target = point
 				break
 	return zombie.wander_target
@@ -1439,17 +1957,177 @@ func _interact() -> void:
 		_stand_up()
 		return
 	nearby = _nearest_interaction()
-	if nearby is KitchenStorage:
+	if nearby is Storage:
 		mouse_aim = false
-		inventory.open(nearby.title, nearby.items)
+		inventory.open(nearby.title, nearby.items, nearby.capacity, nearby.freezer)
+	elif nearby is TreeTarget:
+		_start_chopping(nearby.tree)
 	elif nearby is Zombie or nearby is GroundItem:
 		_open_nearby_search()
 	elif nearby is Opening:
 		_use_opening(nearby)
 	elif nearby is RestPlace:
 		_start_rest(nearby)
-	elif nearby is Sink:
+	elif nearby is WaterSource:
 		_drink_water(nearby)
+
+
+func _start_chopping(tree: Vector4) -> void:
+	if held_product != Inventory.Product.AXE or integrity <= 0 or chop_tree.w > 0.0 or attack_left > 0.0 or unarmed_left > 0.0:
+		return
+	chop_tree = tree
+	var center := Vector2(tree.x, tree.y)
+	player_facing = player_position.direction_to(center)
+	mouse_aim = false
+	var variance := float(WOODCUTTING_RULES.time_variance) / 100.0
+	chop_duration = woodworking_skill.cut_time(_tree_diameter_decimeters(tree)) * rng.randf_range(1.0 - variance, 1.0 + variance)
+	chop_left = chop_duration
+	var strokes := maxi(1, roundi(chop_duration / CHOP_IMPACT_INTERVAL))
+	chop_stroke_duration = chop_duration / (strokes - CHOP_WINDUP_PHASE)
+	chop_impact_left = chop_stroke_duration * (1.0 - CHOP_WINDUP_PHASE)
+
+
+func _advance_chopping(delta: float) -> void:
+	if chop_tree.w <= 0.0:
+		return
+	if round_state != RoundState.RUNNING:
+		_stop_chopping()
+		return
+	_add_fatigue(float(FATIGUE_RULES.chop_per_hour) * minf(delta, chop_left) / HOUR_DURATION)
+	if chop_tree.w <= 0.0:
+		return
+	chop_left -= delta
+	if chop_left <= 0.0:
+		var felled := landscape.fell_tree(chop_tree)
+		if felled:
+			_drop_wood(chop_tree)
+			var message := "Дерево срублено."
+			if woodworking_skill.record_wood(_tree_diameter_decimeters(chop_tree)):
+				message = "Деревообработка · уровень %d" % woodworking_skill.level
+			_show_notice(message, 2.0)
+		_stop_chopping()
+		if felled:
+			game_audio.play_tree_chop()
+		return
+	chop_impact_left -= delta
+	if chop_impact_left <= 0.0 and chop_left > chop_stroke_duration * 0.5:
+		chop_impact_left += chop_stroke_duration
+		game_audio.play_tree_chop()
+
+
+func _tree_diameter_decimeters(tree: Vector4) -> float:
+	return tree.z * 20.0 / PIXELS_PER_METER
+
+
+func _log_diameter_decimeters(log: Inventory.Stack) -> float:
+	return float(log.variant) / float(Inventory.item(Inventory.Product.LOG).grams)
+
+
+func _drop_wood(tree: Vector4) -> void:
+	var diameter := snappedf(_tree_diameter_decimeters(tree), 0.00001)
+	var center := Vector2(tree.x, tree.y)
+	var direction := center.direction_to(player_position)
+	var scatter: Array[Vector2] = []
+	for offset in [direction.orthogonal(), -direction.orthogonal(), direction]:
+		var candidate: Vector2 = center + offset * 18.0
+		if _can_stand(candidate, 3.0) and _loot_in_reach(player_position, candidate):
+			scatter.append(candidate)
+	var logs := maxi(1, ceili(diameter * float(WOODCUTTING_RULES.logs_per_decimeter)))
+	var branches := maxi(1, ceili(diameter * float(WOODCUTTING_RULES.branches_per_decimeter)))
+	var long_branches := roundi(branches * float(WOODCUTTING_RULES.long_branch_share) / 100.0)
+	_drop_wood_stack(center, Inventory.Product.LOG, logs, diameter)
+	_drop_wood_stack(scatter[0] if not scatter.is_empty() else center, Inventory.Product.SMALL_BRANCH, branches - long_branches, diameter)
+	_drop_wood_stack(scatter[1] if scatter.size() > 1 else center, Inventory.Product.LONG_BRANCH, long_branches, diameter)
+	_refresh_nearby_search()
+
+
+func _drop_wood_stack(position: Vector2, product: int, quantity: int, diameter: float) -> void:
+	if quantity > 0:
+		var grams := maxi(1, roundi(diameter * float(Inventory.item(product).grams)))
+		ground_items.append(GroundItem.new(position, Inventory.Stack.new(product, quantity, grams)))
+
+
+func _start_sawing(log: Inventory.Stack, side: int) -> void:
+	if saw_target != null or held_product != Inventory.Product.HANDSAW or not inventory.visible:
+		return
+	if round_state != RoundState.RUNNING or attack_left > 0.0 or unarmed_left > 0.0 or not inventory.has_log(log, side):
+		return
+	_stand_up()
+	mouse_aim = false
+	player_stride = 0.0
+	if side == Inventory.Side.STORAGE and inventory.nearby_open:
+		for ground in ground_items:
+			if ground.stack == log:
+				var facing := player_position.direction_to(ground.position)
+				if not facing.is_zero_approx():
+					player_facing = facing
+				break
+	saw_target = log
+	saw_side = side
+	saw_duration = woodworking_skill.saw_time(_log_diameter_decimeters(log))
+	saw_left = saw_duration
+	game_audio.start_saw()
+
+
+func _advance_sawing(delta: float) -> void:
+	if saw_target == null:
+		return
+	if round_state != RoundState.RUNNING or not inventory.visible or held_product != Inventory.Product.HANDSAW or not inventory.has_log(saw_target, saw_side):
+		_stop_sawing()
+		return
+	saw_left -= delta
+	if saw_left > 0.000001:
+		return
+	var log := saw_target
+	var side := saw_side
+	_stop_sawing()
+	if not inventory.take_one_log(log, side):
+		return
+	var saw := Inventory.item(Inventory.Product.HANDSAW)
+	var count := rng.randi_range(int(saw.boards_min), maxi(int(saw.boards_min), int(saw.boards_max)))
+	var boards := Inventory.Stack.new(Inventory.Product.BOARD, count, maxi(1, floori(float(log.variant) / count)))
+	inventory.take_into_pack(boards)
+	if boards.quantity > 0:
+		var point := _ground_drop_position()
+		ground_items.append(GroundItem.new(point if point.is_finite() else _standing_position(), boards))
+	_refresh_nearby_search()
+	var message := "Бревно распилено · досок: %d" % count
+	if woodworking_skill.record_wood(_log_diameter_decimeters(log)):
+		message += " · Деревообработка · уровень %d" % woodworking_skill.level
+	_show_notice(message, 2.0)
+
+
+func _stop_sawing() -> void:
+	if saw_target != null:
+		game_audio.stop_saw()
+	saw_target = null
+	saw_side = Inventory.Side.NONE
+	saw_left = 0.0
+	saw_duration = 0.0
+
+
+func _stop_chopping() -> void:
+	if chop_tree.w > 0.0:
+		game_audio.stop_tree_chop()
+	chop_tree = Vector4.ZERO
+	chop_duration = 0.0
+	chop_left = 0.0
+	chop_impact_left = 0.0
+	chop_stroke_duration = 0.0
+
+
+func chop_stroke_phase() -> float:
+	return clampf(1.0 - chop_impact_left / chop_stroke_duration, 0.0, 1.0) if chop_stroke_duration > 0.0 else 0.0
+
+
+func chop_shake() -> Vector2:
+	if chop_tree.w <= 0.0:
+		return Vector2.ZERO
+	var elapsed := chop_stroke_duration - chop_impact_left
+	if elapsed > chop_duration - chop_left:
+		return Vector2.ZERO
+	var decay := 1.0 - smoothstep(0.0, 0.33, elapsed)
+	return Vector2(sin(elapsed * 53.0) * 5.0, sin(elapsed * 67.0) * 2.0) * decay
 
 
 func _open_nearby_search() -> void:
@@ -1467,6 +2145,7 @@ func _refresh_nearby_search() -> void:
 	for zombie in zombies:
 		if zombie.has_loot() and _loot_in_reach(origin, zombie.position):
 			var group := Inventory.NearbyGroup.new(zombie.get_instance_id())
+			group.former_player = zombie.former_player
 			for stack in zombie.loot:
 				if stack != null:
 					group.items.append(stack)
@@ -1503,7 +2182,7 @@ func _open_corpse_at(mouse: Vector2) -> bool:
 	var target: Zombie
 	var origin := _standing_position()
 	for zombie in zombies:
-		if not zombie.has_loot():
+		if not zombie.has_loot() or not player_can_see(zombie.position):
 			continue
 		var distance := _corpse_distance(zombie, point)
 		if distance <= closest and _loot_in_reach(origin, zombie.position):
@@ -1521,14 +2200,14 @@ func _corpse_distance(zombie: Zombie, point: Vector2) -> float:
 	return point.distance_to(closest)
 
 
-func _drink_water(sink: Sink) -> void:
+func _drink_water(source: WaterSource) -> void:
 	if thirst <= 0.0:
 		_show_notice("Жажды нет.", 1.2)
 		return
 	thirst = maxf(0.0, thirst - GameData.number("survival.sink_water"))
-	game_audio.play_at("water", sink.rect.get_center(), "Master", 1.0, -10.0)
-	_emit_player_noise(sink.rect.get_center(), GameData.number("survival.sink_noise"))
-	_show_notice("Ты напился из раковины.", 1.7)
+	game_audio.play_at("water", source.rect.get_center(), "Master", 1.0, -10.0)
+	_emit_player_noise(source.rect.get_center(), GameData.number("survival.sink_noise"))
+	_show_notice("Ты напился из %s." % source.source_name(), 1.7)
 
 
 func _start_rest(place: RestPlace) -> void:
@@ -1548,6 +2227,8 @@ func _standing_position() -> Vector2:
 
 
 func _stand_up() -> void:
+	if sleep_on_ground:
+		_wake_up()
 	if resting_at != null:
 		sleep_until = -1.0
 		player_position = rest_exit_position
@@ -1555,6 +2236,8 @@ func _stand_up() -> void:
 
 
 func _toggle_sleep() -> void:
+	if sleep_on_ground:
+		return
 	if sleep_until >= 0.0:
 		_wake_up()
 	elif resting_at != null and resting_at.is_bed:
@@ -1567,6 +2250,7 @@ func _toggle_sleep() -> void:
 
 func _wake_up(message := "Ты проснулся.") -> void:
 	sleep_until = -1.0
+	sleep_on_ground = false
 	_show_notice(message, 2.4)
 
 
@@ -1633,7 +2317,7 @@ func _outdoor_temperature(month: int) -> int:
 	var bounds: Array = MONTHLY_TEMPERATURES[month - 1]
 	var peak := GameData.number("night.temperature_peak")
 	var cycle := (1.0 + cos(TAU * (_hour_of_day() - peak) / 24.0)) * 0.5
-	return roundi(lerpf(float(bounds[0]), float(bounds[1]), cycle))
+	return roundi(weather.outdoor_temperature(lerpf(float(bounds[0]), float(bounds[1]), cycle)))
 
 
 func _minute_label(minute: int) -> String:
@@ -1699,6 +2383,13 @@ func _nearest_interaction() -> RefCounted:
 		if (nearest == null or distance < closest) and _loot_in_reach(player_position, item.position):
 			closest = distance
 			nearest = item
+	if held_product == Inventory.Product.AXE and integrity > 0:
+		var tree := landscape.nearest_tree(player_position, minf(closest, ATTACK_RANGE))
+		if tree.w > 0.0:
+			var center := Vector2(tree.x, tree.y)
+			var contact := center + center.direction_to(player_position) * tree.z
+			if _clear_path(player_position, contact):
+				return TreeTarget.new(tree)
 	return nearest
 
 
@@ -1778,7 +2469,7 @@ func _use_opening(opening: Opening) -> void:
 	_update_obstacles(opening.rect)
 	game_audio.play_at("door_open", opening.rect.get_center(), "Master")
 	_emit_player_noise(opening.rect.get_center(), DOOR_RULES.open_noise)
-	_show_notice("Дверь открыта.", 1.2)
+	_show_notice("Калитка открыта." if opening.is_gate else "Дверь открыта.", 1.2)
 
 
 func _close_door(door: Opening) -> void:
@@ -1791,7 +2482,7 @@ func _close_door(door: Opening) -> void:
 	_update_obstacles(door.rect)
 	game_audio.play_at("door_close", door.rect.get_center(), "Master")
 	_emit_player_noise(door.rect.get_center(), DOOR_RULES.close_noise)
-	_show_notice("Дверь закрыта.", 1.2)
+	_show_notice("Калитка закрыта." if door.is_gate else "Дверь закрыта.", 1.2)
 
 
 func _try_open_window(opening: Opening) -> void:
@@ -1820,6 +2511,27 @@ func _climb_window(opening: Opening) -> void:
 	if player_climb == null:
 		_show_notice("За окном нет места для приземления.", 1.5)
 		return
+	_begin_player_climb()
+
+
+func _vault_property_fence() -> void:
+	if player_climb != null or attack_left > 0.0 or unarmed_left > 0.0 or sleep_until >= 0.0:
+		return
+	var movement := _movement_input()
+	var direction := player_facing if movement == Vector2.ZERO else movement
+	var climb := _find_fence_climb(_standing_position(), direction, PLAYER_RADIUS, PLAYER_FENCE_VAULT_TIME)
+	if climb == null:
+		return
+	if stamina < FENCE_VAULT_COST:
+		_show_notice("Не хватает выносливости для прыжка.", 1.4)
+		return
+	_stand_up()
+	_spend_stamina(FENCE_VAULT_COST)
+	player_climb = climb
+	_begin_player_climb()
+
+
+func _begin_player_climb() -> void:
 	player_facing = player_climb.direction
 	player_stride = 0.0
 	player_step_distance = 0.0
@@ -1827,14 +2539,45 @@ func _climb_window(opening: Opening) -> void:
 	_update_view()
 
 
-func _start_window_climb(opening: Opening, origin: Vector2, radius: float, duration: float) -> WindowClimb:
+func _start_window_climb(opening: Opening, origin: Vector2, radius: float, duration: float) -> Climb:
 	var landing := _window_landing(opening, origin, radius)
 	if not opening.can_climb() or not _can_stand(landing, radius):
 		return null
 	var takeoff := _window_landing(opening, landing, radius)
 	if not _can_stand(takeoff, radius) or not _clear_path(origin, takeoff):
 		takeoff = origin
-	return WindowClimb.new(opening, origin, takeoff, landing, opening.rect.get_center().direction_to(landing), duration)
+	return Climb.new(opening, origin, takeoff, landing, opening.rect.get_center().direction_to(landing), duration)
+
+
+func _find_fence_climb(origin: Vector2, heading: Vector2, radius: float, duration: float, goal := Vector2.INF) -> Climb:
+	var closest := FENCE_VAULT_REACH
+	var best: Climb
+	for fence: Rect2 in _local_obstacles(Rect2(origin, Vector2.ZERO).grow(FENCE_VAULT_REACH)):
+		if not climbable_fences.has(fence):
+			continue
+		var axis := Vector2.DOWN if fence.size.x >= fence.size.y else Vector2.RIGHT
+		var alignment := heading.dot(axis)
+		if absf(alignment) < 0.4:
+			continue
+		var distance := (fence.get_center() - origin).dot(axis) / alignment
+		if distance <= 0.0 or distance >= closest:
+			continue
+		var crossing := origin + heading * distance
+		if not fence.grow(0.1).has_point(crossing):
+			continue
+		var direction := axis * signf(alignment)
+		if goal.is_finite() and (goal - crossing).dot(direction) < radius:
+			continue
+		var clearance := fence.size.dot(axis) * 0.5 + radius + 3.0
+		var takeoff := crossing - direction * clearance
+		var landing := crossing + direction * clearance
+		if not _can_stand(takeoff, radius) or not _can_stand(landing, radius):
+			continue
+		if not _clear_path(origin, takeoff) or not _clear_path(takeoff, landing, fence) or not _can_stand(crossing, radius, fence):
+			continue
+		closest = distance
+		best = Climb.new(null, origin, takeoff, landing, direction, duration)
+	return best
 
 
 func _window_landing(opening: Opening, origin: Vector2, radius: float) -> Vector2:
@@ -1848,22 +2591,26 @@ func interaction_prompt() -> String:
 	if player_climb != null:
 		return ""
 	if sleep_until >= 0.0:
-		return "Сон до утра   ·   F   Проснуться"
+		return "Сон от усталости" if sleep_on_ground else "Сон до утра   ·   F   Проснуться"
 	if notice_left > 0.0:
 		return notice
 	if resting_at != null:
-		return "F   Спать до утра   ·   E   Встать" if resting_at.is_bed else "E   Встать с дивана"
+		return "F   Спать до утра   ·   E   Встать" if resting_at.is_bed else "E   Встать с кресла" if resting_at.is_chair else "E   Встать с дивана"
 	if nearby is RestPlace:
-		return "E   Лечь на кровать" if nearby.is_bed else "E   Сесть на диван"
-	if nearby is KitchenStorage:
+		return "E   Лечь на кровать" if nearby.is_bed else "E   Сесть в кресло" if nearby.is_chair else "E   Сесть на диван"
+	if nearby is Storage:
 		return "E   Обыскать · %s" % nearby.title
-	if nearby is Sink:
-		return "E   Напиться из раковины"
+	if nearby is TreeTarget:
+		return "E   Срубить дерево"
+	if nearby is WaterSource:
+		return "E   Напиться из %s" % nearby.source_name()
 	if nearby is Zombie:
-		return "E / ПКМ   Обыскать рядом"
+		return "E / ПКМ   Обыскать рядом" if player_can_see(nearby.position) else "E   Обыскать рядом"
 	if nearby is GroundItem:
 		return "E   Обыскать рядом · %s" % Inventory.display_name(nearby.stack)
 	if nearby is Opening:
+		if nearby.is_gate:
+			return "E   Закрыть калитку" if nearby.state == Opening.State.OPEN else "E   Открыть калитку   ·   V   Перепрыгнуть"
 		if nearby.is_window:
 			if nearby.state == Opening.State.OPEN:
 				return "E   Перелезть через окно   ·   ПКМ   Меню"
@@ -1879,13 +2626,16 @@ func interaction_prompt() -> String:
 		if nearby.unlocked_from(player_position):
 			return "E   Открыть дверь"
 		if nearby.state == Opening.State.JAMMED:
-			return "Дверь заклинило   ·   ударов до пролома: %d" % ceili(float(nearby.strength) / CROWBAR_DOOR_DAMAGE)
+			return "Дверь заклинило   ·   ударов до пролома: %d" % ceili(float(nearby.strength) / WEAPON_DOOR_DAMAGE)
 		return "E   Попробовать открыть дверь (%d%%)   ·   ЛКМ   Выбить" % roundi(OPEN_CHANCE * 100.0)
 	return ""
 
 
 func _attack(direction: Vector2) -> void:
-	if round_state != RoundState.RUNNING or attack_left > 0.0 or unarmed_left > 0.0 or player_climb != null or clothing_target != null:
+	if round_state != RoundState.RUNNING or attack_left > 0.0 or unarmed_left > 0.0 or player_climb != null or clothing_target != null or chop_tree.w > 0.0 or saw_target != null or sleep_on_ground:
+		return
+	if not Inventory.is_weapon(held_product):
+		_show_notice("Ножовка нужна для распила брёвен.", 1.4)
 		return
 	if integrity <= 0:
 		_show_notice("Оружие сломано. Уходи от зомби.", 1.8)
@@ -1899,7 +2649,8 @@ func _attack(direction: Vector2) -> void:
 	game_audio.play_at("swing", player_position)
 	swing_direction = direction if direction != Vector2.ZERO else player_facing
 	player_facing = swing_direction
-	attack_left = ATTACK_TIME
+	attack_duration = ATTACK_TIME * _fatigue_attack_multiplier()
+	attack_left = attack_duration
 	var best_distance := ATTACK_RANGE
 	var struck_zombie: Zombie
 	var struck_opening: Opening
@@ -1921,7 +2672,7 @@ func _attack(direction: Vector2) -> void:
 			struck_zombie = null
 
 	if struck_opening != null:
-		var broken := _damage_opening(struck_opening, CROWBAR_DOOR_DAMAGE)
+		var broken := _damage_opening(struck_opening, WEAPON_DOOR_DAMAGE)
 		if broken:
 			_show_notice("Окно разбито. Нажми E, чтобы перелезть." if struck_opening.is_window else "Дверь выбита. Проход открыт.", 2.1)
 		else:
@@ -1931,15 +2682,16 @@ func _attack(direction: Vector2) -> void:
 		_register_impact(_nearest_point(struck_opening.rect, player_position), noise, "")
 	elif struck_zombie != null:
 		var upright := struck_zombie.fall_left <= 0.0 and struck_zombie.prone_left <= 0.0
-		var damage := _roll_combat_stat(CROWBAR_DAMAGE, WEAPON_RULES.damage_deviation)
+		var damage := _roll_combat_stat(WEAPON_DAMAGE, WEAPON_RULES.damage_deviation)
 		_damage_zombie(struck_zombie, damage, struck_zombie.position, swing_direction)
 		_register_impact(struck_zombie.position, WEAPON_RULES.hit_noise)
 		if upright:
 			struck_zombie.position = _move(struck_zombie.position, swing_direction * float(WEAPON_RULES.knockback), ZOMBIE_RADIUS)
+	_add_fatigue(float(FATIGUE_RULES.attack_points))
 
 
 func _shove_or_stomp(aim: Vector2, mouse_target: bool) -> void:
-	if round_state != RoundState.RUNNING or attack_left > 0.0 or unarmed_left > 0.0 or player_climb != null or clothing_target != null:
+	if round_state != RoundState.RUNNING or attack_left > 0.0 or unarmed_left > 0.0 or player_climb != null or clothing_target != null or chop_tree.w > 0.0 or saw_target != null or sleep_on_ground:
 		return
 	_stand_up()
 	var offset := aim - player_position
@@ -1959,7 +2711,8 @@ func _shove_or_stomp(aim: Vector2, mouse_target: bool) -> void:
 	if player_facing.is_zero_approx():
 		player_facing = direction
 	stomping = downed != null
-	unarmed_left = UNARMED_TIME
+	unarmed_duration = UNARMED_TIME * _fatigue_attack_multiplier()
+	unarmed_left = unarmed_duration
 	if downed != null:
 		var head_hit := stomp_contact.distance_squared_to(downed.head_position()) <= STOMP_HEAD_RADIUS * STOMP_HEAD_RADIUS
 		var damage := (STOMP_HEAD_DAMAGE if head_hit else STOMP_DAMAGE) * inventory.stomp_multiplier()
@@ -1977,6 +2730,7 @@ func _shove_or_stomp(aim: Vector2, mouse_target: bool) -> void:
 			shove_reach = clampf(toward.length() - ZOMBIE_RADIUS * 0.6, 15.0, 34.0)
 			if not toward.is_zero_approx():
 				player_facing = toward.normalized()
+	_add_fatigue(float(FATIGUE_RULES.attack_points))
 
 
 func _shove_target(direction: Vector2) -> Zombie:
@@ -2041,6 +2795,8 @@ func _stomp_target(zombie: Zombie, aim: Vector2, precise: bool) -> Vector2:
 
 
 func _damage_zombie(zombie: Zombie, damage: float, contact: Vector2, direction: Vector2) -> void:
+	if zombie.health <= 0.0:
+		return
 	zombie.health = maxf(0.0, zombie.health - damage)
 	_leave_blood(contact, direction, zombie.health == 0)
 	zombie.hit_flash = WEAPON_RULES.hit_flash
@@ -2048,11 +2804,13 @@ func _damage_zombie(zombie: Zombie, damage: float, contact: Vector2, direction: 
 	zombie.climb = null
 	zombie.shove_left = 0.0
 	if zombie.health == 0:
+		zombies_killed += 1
 		if zombie.fall_left <= 0.0 and zombie.prone_left <= 0.0:
 			_begin_zombie_fall(zombie, direction)
 		zombie.prone_left = 0.0
 		zombie.rise_left = 0.0
-		_stock_zombie_loot(zombie)
+		if not zombie.former_player:
+			_stock_zombie_loot(zombie)
 
 
 func _begin_zombie_fall(zombie: Zombie, direction: Vector2) -> void:
@@ -2102,12 +2860,13 @@ func _damage_opening(opening: Opening, damage: int) -> bool:
 	opening.strength = maxi(0, opening.strength - damage)
 	opening.flash = DOOR_RULES.flash_seconds
 	if opening.strength > 0:
-		game_audio.play_at("impact" if opening.is_window else "wood_hit", opening.rect.get_center())
+		game_audio.play_at("impact" if opening.is_window or opening.is_garage else "wood_hit", opening.rect.get_center())
 		return false
 	opening.state = Opening.State.BROKEN
 	if not opening.is_window:
 		_update_obstacles(opening.rect)
-	game_audio.play_at("glass_break" if opening.is_window else "door_break", opening.rect.get_center())
+	var sound := "glass_break" if opening.is_window else "impact" if opening.is_garage else "door_break"
+	game_audio.play_at(sound, opening.rect.get_center())
 	return true
 
 
@@ -2130,20 +2889,23 @@ func _register_impact(contact: Vector2, noise_radius: float, sound := "impact") 
 	if not sound.is_empty():
 		game_audio.play_at(sound, contact)
 	var previous_integrity := integrity
-	integrity = maxi(0, integrity - blunt_skill.wear_per_hit())
+	var skill := weapon_skill()
+	integrity = maxi(0, integrity - skill.wear_per_hit(WEAPON_RULES))
 	var leveled_up := false
-	if blunt_skill.level < BluntSkill.max_level():
-		leveled_up = blunt_skill.record_hit(int(WEAPON_RULES.points_per_hit))
-		var saved := blunt_skill.save_progress()
-		if saved != OK:
-			push_warning("Failed to save blunt weapon skill: %s" % error_string(saved))
+	if skill.level < BluntSkill.max_level():
+		leveled_up = skill.record_hit(int(WEAPON_RULES.points_per_hit))
+		if skill == blunt_skill:
+			var saved := blunt_skill.save_progress()
+			if saved != OK:
+				push_warning("Failed to save blunt weapon skill: %s" % error_string(saved))
 	impact_position = contact
 	impact_left = WEAPON_RULES.impact_flash
 	_emit_player_noise(contact, noise_radius)
 	if integrity == 0:
 		_show_notice("Оружие сломалось.", 3.0)
 	elif leveled_up:
-		_show_notice("Обращение дробящим оружием · уровень %d" % blunt_skill.level, 3.2)
+		var label := "Обращение с рубящим оружием" if skill == edged_skill else "Обращение с дробящим оружием"
+		_show_notice("%s · уровень %d" % [label, skill.level], 3.2)
 	elif previous_integrity > LOW_INTEGRITY and integrity <= LOW_INTEGRITY:
 		_show_notice("Оружие скоро сломается.", 2.2)
 
@@ -2163,7 +2925,10 @@ func _update_zombie(zombie: Zombie, delta: float) -> void:
 		return
 	var target_position := _standing_position()
 	var distance := zombie.position.distance_to(target_position)
-	var sees_player := distance < float(ZOMBIE_RULES.vision) and _clear_path(zombie.position, target_position, Rect2(), true)
+	var player_ray := RayHit.UNCHECKED
+	if distance < float(ZOMBIE_RULES.vision):
+		player_ray = _trace_obstacles(zombie.position, target_position, Rect2(), true)
+	var sees_player := player_ray == RayHit.NONE or player_ray == RayHit.TRANSPARENT
 	var was_alert := zombie.alert > 0.0
 	if sees_player:
 		zombie.target = target_position
@@ -2193,11 +2958,13 @@ func _update_zombie(zombie: Zombie, delta: float) -> void:
 		_walk_zombie(zombie, goal, pace * float(ZOMBIE_RULES.wander_speed), delta)
 		return
 
-	if sees_player and distance < PLAYER_RADIUS + ZOMBIE_RADIUS + float(ZOMBIE_RULES.attack_reach) and _clear_path(zombie.position, target_position):
+	if player_ray == RayHit.NONE and distance < PLAYER_RADIUS + ZOMBIE_RADIUS + float(ZOMBIE_RULES.attack_reach):
 		zombie.facing = zombie.position.direction_to(target_position)
 		zombie.stride = 0.0
 		if player_flash <= 0.0:
 			game_audio.play_at("impact", player_position)
+			_stop_chopping()
+			_stop_sawing()
 			_stand_up()
 			var previous_health := player_health
 			var base := _roll_zombie_damage()
@@ -2219,18 +2986,26 @@ func _update_zombie(zombie: Zombie, delta: float) -> void:
 			window_menu_target = null
 			alarm_editor.hide()
 			if player_health == 0:
-				death_reason = "Зомби настигли тебя."
-				round_state = RoundState.DEAD
+				_kill_player("Зомби настигли тебя.")
 		return
 
-	_walk_zombie(zombie, zombie.target, zombie.speed, delta)
+	var goal_ray := player_ray if zombie.target == target_position else RayHit.UNCHECKED
+	_walk_zombie(zombie, zombie.target, zombie.speed, delta, goal_ray)
 
 
-func _walk_zombie(zombie: Zombie, goal: Vector2, speed: float, delta: float) -> void:
+func _walk_zombie(zombie: Zombie, goal: Vector2, speed: float, delta: float, goal_ray := RayHit.UNCHECKED) -> void:
 	var next := goal
 	var outside := not SETTLEMENT_AREA.has_point(zombie.position)
+	if SETTLEMENT_AREA.grow(FENCE_VAULT_REACH).has_point(zombie.position):
+		var climb := _find_fence_climb(zombie.position, zombie.position.direction_to(goal), ZOMBIE_RADIUS, ZOMBIE_FENCE_CLIMB_TIME, goal)
+		if climb != null:
+			_begin_zombie_climb(zombie, climb)
+			return
 	zombie.repath -= delta
-	if not outside and (zombie.blocked or not _clear_path(zombie.position, goal)):
+	var needs_path := false
+	if not outside:
+		needs_path = zombie.blocked or (goal_ray != RayHit.NONE if goal_ray != RayHit.UNCHECKED else not _clear_path(zombie.position, goal))
+	if needs_path:
 		if zombie.repath <= 0.0:
 			zombie.repath = ZOMBIE_RULES.repath_interval
 			_plan_zombie_path(zombie, goal)
@@ -2311,14 +3086,10 @@ func _try_breach(zombie: Zombie) -> bool:
 	zombie.facing = zombie.position.direction_to(contact)
 	zombie.stride = 0.0
 	if opening.can_climb():
-		zombie.climb = _start_window_climb(opening, zombie.position, ZOMBIE_RADIUS, ZOMBIE_CRAWL_TIME)
-		if zombie.climb == null:
+		var climb := _start_window_climb(opening, zombie.position, ZOMBIE_RADIUS, ZOMBIE_CRAWL_TIME)
+		if climb == null:
 			return false
-		zombie.facing = zombie.climb.direction
-		zombie.blocked = false
-		zombie.breach = null
-		zombie.path.clear()
-		zombie.waypoint = 0
+		_begin_zombie_climb(zombie, climb)
 		return true
 	if zombie.door_hit_left <= 0.0:
 		zombie.door_hit_left = DOOR_HIT_INTERVAL
@@ -2327,14 +3098,24 @@ func _try_breach(zombie: Zombie) -> bool:
 	return true
 
 
+func _begin_zombie_climb(zombie: Zombie, climb: Climb) -> void:
+	zombie.climb = climb
+	zombie.facing = climb.direction
+	zombie.stride = 0.0
+	zombie.blocked = false
+	zombie.breach = null
+	zombie.path.clear()
+	zombie.waypoint = 0
+
+
 func _update_obstacles(changed := Rect2()) -> void:
-	obstacles.assign(walls + furniture + yard_objects)
+	obstacles.assign(walls + yard_objects + property_fences)
 	for fixture in containers:
 		obstacles.append(fixture.rect)
 	for place in rest_places:
 		obstacles.append(place.rect)
-	for sink in sinks:
-		obstacles.append(sink.rect)
+	for source in water_sources:
+		obstacles.append(source.rect)
 	if changed == Rect2():
 		_initialize_navigation(breach_navigation, obstacles)
 	for opening in openings:
@@ -2445,10 +3226,12 @@ func _move(start: Vector2, motion: Vector2, radius: float) -> Vector2:
 	return position
 
 
-func _can_stand(position: Vector2, radius: float) -> bool:
+func _can_stand(position: Vector2, radius: float, ignored := Rect2()) -> bool:
 	if not PLAY_AREA.grow(-radius).has_point(position):
 		return false
 	for obstacle in _local_obstacles(Rect2(position - Vector2.ONE * radius, Vector2.ONE * radius * 2.0)):
+		if obstacle == ignored:
+			continue
 		if position.distance_squared_to(_nearest_point(obstacle, position)) < radius * radius:
 			return false
 	return not landscape.blocks(position, radius)
@@ -2458,28 +3241,60 @@ func _nearest_point(rect: Rect2, point: Vector2) -> Vector2:
 	return point.clamp(rect.position, rect.end)
 
 
-func _clear_path(from: Vector2, to: Vector2, ignored := Rect2(), through_glass := false) -> bool:
-	for rect in _local_obstacles(Rect2(from.min(to), (to - from).abs())):
-		if rect == ignored or (through_glass and window_rects.has(rect)):
-			continue
-		var top_right := Vector2(rect.end.x, rect.position.y)
-		var bottom_left := Vector2(rect.position.x, rect.end.y)
-		if (rect.has_point(to)
-			or Geometry2D.segment_intersects_segment(from, to, rect.position, top_right) != null
-			or Geometry2D.segment_intersects_segment(from, to, top_right, rect.end) != null
-			or Geometry2D.segment_intersects_segment(from, to, rect.end, bottom_left) != null
-			or Geometry2D.segment_intersects_segment(from, to, bottom_left, rect.position) != null):
-			return false
-	return true
+func _clear_path(from: Vector2, to: Vector2, ignored := Rect2(), for_vision := false) -> bool:
+	return _trace_obstacles(from, to, ignored, for_vision) != RayHit.OPAQUE
+
+
+func _trace_obstacles(from: Vector2, to: Vector2, ignored: Rect2, check_vision: bool) -> RayHit:
+	var bounds := Rect2(from.min(to), (to - from).abs())
+	var cells := _bucket_area(bounds)
+	# Leave room for rounding in the edge tests, including rays tangent to a wall.
+	var padded := bounds.grow(maxf(0.01, maxf(bounds.size.x, bounds.size.y) * 0.000002))
+	var hit := RayHit.NONE
+	for y in range(cells.position.y, cells.end.y):
+		for x in range(cells.position.x, cells.end.x):
+			var bucket = obstacle_buckets.get(Vector2i(x, y))
+			if bucket == null:
+				continue
+			for rect: Rect2 in bucket:
+				if rect == ignored or not rect.intersects(padded, true):
+					continue
+				var opposite := rect.end
+				var top_right := Vector2(opposite.x, rect.position.y)
+				var bottom_left := Vector2(rect.position.x, opposite.y)
+				if (rect.has_point(to)
+					or Geometry2D.segment_intersects_segment(from, to, rect.position, top_right) != null
+					or Geometry2D.segment_intersects_segment(from, to, top_right, opposite) != null
+					or Geometry2D.segment_intersects_segment(from, to, opposite, bottom_left) != null
+					or Geometry2D.segment_intersects_segment(from, to, bottom_left, rect.position) != null):
+					if check_vision and (window_rects.has(rect) or climbable_fences.has(rect)):
+						hit = RayHit.TRANSPARENT
+					else:
+						return RayHit.OPAQUE
+	return hit
 
 
 func _show_notice(message: String, seconds: float) -> void:
 	notice = message
 	notice_left = seconds
 
+func _vision_origin() -> Vector2:
+	return player_climb.position() if player_climb != null else player_position
+
+
+func _vision_direction() -> Vector2:
+	if resting_at != null:
+		return Vector2.UP if resting_at.is_bed or resting_at.back_at_bottom else Vector2.DOWN
+	return player_facing if not player_facing.is_zero_approx() else Vector2.RIGHT
+
+
+func player_can_see(point: Vector2) -> bool:
+	var direction := _vision_origin().direction_to(point)
+	return direction.is_zero_approx() or direction.dot(_vision_direction()) >= PLAYER_VISION_EDGE - 0.000001
+
+
 func _camera_position() -> Vector2:
-	var focus := player_climb.position() if player_climb != null else player_position
-	return (focus - VIEW_AREA.size * 0.5).clamp(PLAY_AREA.position, PLAY_AREA.end - VIEW_AREA.size).round()
+	return (_vision_origin() - VIEW_AREA.size * 0.5).clamp(PLAY_AREA.position, PLAY_AREA.end - VIEW_AREA.size).round()
 
 
 func _to_world(screen: Vector2) -> Vector2:
@@ -2493,13 +3308,22 @@ func _update_view() -> void:
 	minimap.observe(player_position, player_facing)
 	world.position = -camera_origin
 	game_audio.set_listener(player_position)
-	var darkness := night_darkness()
-	night_shade.visible = darkness > 0.0
+	weather.update(world_time, DAY_DURATION, calendar_start, layout_seed)
+	var weather_audible := not menu.visible and round_state == RoundState.RUNNING
+	var rain := weather.rain if weather_audible else 0.0
+	var lightning := weather.lightning_id if weather_audible else -1
+	game_audio.set_weather(rain, (rain > 0.01 or lightning != -1) and _inside_house(player_position), lightning)
+	var darkness := night_darkness() * (1.0 - weather.flash)
+	var focus_active := round_state == RoundState.RUNNING and PLAYER_VISION_DEGREES < 360.0
+	night_shade.visible = darkness > 0.0 or focus_active
 	if night_shade.visible:
 		night_material.set_shader_parameter("darkness", darkness)
 		night_material.set_shader_parameter("near_darkness", GameData.number("night.dark_near"))
 		night_material.set_shader_parameter("far_darkness", GameData.number("night.dark_far"))
-		night_material.set_shader_parameter("observer", (player_position - camera_origin) / VIEW_AREA.size)
+		night_material.set_shader_parameter("observer", (_vision_origin() - camera_origin) / VIEW_AREA.size)
+		night_material.set_shader_parameter("view_direction", _vision_direction())
+		night_material.set_shader_parameter("view_edge", PLAYER_VISION_EDGE)
+		night_material.set_shader_parameter("peripheral_shade", 0.27 if focus_active else 0.0)
 	world.queue_redraw()
 	interface.queue_redraw()
 

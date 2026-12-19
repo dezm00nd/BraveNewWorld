@@ -3,7 +3,8 @@ extends RefCounted
 const ProfileFile = preload("res://profile_file.gd")
 const Inventory = preload("res://inventory.gd")
 const Clothing = preload("res://clothing.gd")
-const VERSION := 1
+# Increase when changing the save format without backwards compatibility.
+const VERSION := 2
 const LEGACY_ZOMBIE_HEALTH := 2.0
 const SAVE_PATH := "user://run.cfg"
 
@@ -14,13 +15,20 @@ func _init(path := SAVE_PATH) -> void:
 	_path = path
 
 
+func exists() -> bool:
+	return FileAccess.file_exists(_path)
+
+
 func save_run(game) -> Error:
 	var openings: Array[Vector3i] = []
 	for opening in game.openings:
 		openings.append(Vector3i(opening.state, opening.strength, opening.max_strength()))
 	var containers := []
+	var freezers := []
 	for fixture in game.containers:
 		containers.append(Inventory.encode_slots(fixture.items))
+		if not fixture.freezer.is_empty():
+			freezers.append(Inventory.encode_slots(fixture.freezer))
 	var ground_items := []
 	for ground in game.ground_items:
 		ground_items.append([ground.position, Inventory.encode_slots([ground.stack])[0]])
@@ -30,6 +38,7 @@ func save_run(game) -> Error:
 			"position": zombie.position, "target": zombie.target, "facing": zombie.facing,
 			"speed": zombie.speed, "health": zombie.health, "max_health": zombie.max_health, "alert": zombie.alert,
 			"loot": Inventory.encode_slots(zombie.loot),
+			"former_player": zombie.former_player, "reanimate_at": zombie.reanimate_at,
 			"outfit": zombie.outfit, "clothing_condition": zombie.clothing_condition,
 			"footwear": zombie.footwear,
 			"heard_player": zombie.heard_player, "door_hit_left": zombie.door_hit_left,
@@ -43,18 +52,24 @@ func save_run(game) -> Error:
 	var player := {
 		"position": game.player_position, "facing": game.player_facing,
 		"health": game.player_health, "integrity": game.integrity, "stamina": game.stamina,
+		"weapon_product": game.held_product,
 		"health_recovery_minutes": game.health_recovery_minutes, "health_recovery_fraction": game.health_recovery_fraction,
+		"overload_damage_minutes": game.overload_damage_minutes, "overload_damage_fraction": game.overload_damage_fraction,
 		"hunger": game.hunger, "thirst": game.thirst, "exhausted": game.sprint_exhausted,
+		"fatigue": game.fatigue, "sleep_on_ground": game.sleep_on_ground,
+		"started_at": game.character_started_at, "zombies_killed": game.zombies_killed,
 		"rest": game.rest_places.find(game.resting_at), "rest_exit": game.rest_exit_position,
 	}
 	var snapshot := {
 		"version": VERSION, "generation": game.blunt_skill.generation,
 		"layout_seed": game.layout_seed,
+		"expanded_lots": game.expanded_lots, "garage_lots": game.garage_lots, "freezers": freezers,
 		"player": player, "pack": Inventory.encode_slots(game.inventory.pack),
 		"equipment": Inventory.encode_slots(game.inventory.equipment),
 		"openings": openings, "containers": containers, "zombies": zombies,
 		"ground_items": ground_items,
 		"blood_stains": game.blood_stains,
+		"felled_trees": game.landscape.save_felled_trees(),
 		"round_state": game.round_state, "death_reason": game.death_reason,
 		"spawn_left": game.spawn_left, "rng_state": game.rng.state,
 		"world_time": game.world_time, "calendar_start": game.calendar_start, "sleep_until": game.sleep_until,
@@ -66,7 +81,15 @@ func save_run(game) -> Error:
 		"starting_footwear": true,
 		"corpse_gear_loot": true,
 		"sewing_supplies": true,
+		"garage_handsaws": true,
+		"house_rooms": true,
 		"sewing_skill": game.sewing_skill.snapshot(),
+		"woodworking_skill": game.woodworking_skill.snapshot(),
+		"running_skill": game.running_skill.snapshot(),
+		"strength_skill": game.strength_skill.snapshot(),
+		"blunt_skill": Vector2i(game.blunt_skill.level, game.blunt_skill.points),
+		"edged_skill": Vector2i(game.edged_skill.level, game.edged_skill.points),
+		"character_lives": true,
 	}
 	return ProfileFile.write(_path, "run", {"snapshot": snapshot})
 
@@ -85,7 +108,7 @@ func load_run(game) -> bool:
 	var openings: Variant = snapshot.get("openings")
 	var containers: Variant = snapshot.get("containers")
 	var zombies: Variant = snapshot.get("zombies")
-	if not openings is Array or openings.size() != game.openings.size() or not containers is Array or containers.size() != game.containers.size() or not zombies is Array:
+	if not openings is Array or not containers is Array or not zombies is Array:
 		return false
 	var pack: Variant = Inventory.decode_pack(snapshot.get("pack"))
 	if pack == null:
@@ -93,25 +116,66 @@ func load_run(game) -> bool:
 	var equipment := Inventory.decode_equipment(snapshot.get("equipment"))
 	if snapshot.has("equipment") and equipment.is_empty():
 		return false
-	var decoded := []
-	for i in range(containers.size()):
-		var capacity: int = game.containers[i].items.size()
-		var saved_capacity := capacity if snapshot.has("sewing_supplies") else Inventory.STORAGE_SIZE
-		var items := Inventory.decode_slots(containers[i], saved_capacity)
-		if items.is_empty():
-			return false
-		items.resize(capacity)
-		decoded.append(items)
 	for entry in openings:
 		if not (entry is Vector2i or entry is Vector3i) or entry.x < game.Opening.State.SHUT or entry.x > game.Opening.State.CLOSED or entry.y < 0:
 			return false
 		if entry is Vector3i and (entry.z <= 0 or entry.y > entry.z):
 			return false
-	if game.layout_seed != seed_value:
-		game._setup_houses(seed_value)
+	var has_rooms: bool = snapshot.get("house_rooms") == true
+	var modern: bool = snapshot.has("garage_lots")
+	var expanded: bool = snapshot.get("expanded_lots") == true
+	var garage_lots: Variant = snapshot.get("garage_lots")
+	if modern:
+		if not garage_lots is Array:
+			return false
+		var last := -1
+		for lot in garage_lots:
+			if not lot is int or lot <= last or lot >= game.HOUSE_COLUMNS * game.HOUSE_ROWS:
+				return false
+			last = lot
+	var decoded := []
+	for slots in containers:
+		if not slots is Array or slots.is_empty():
+			return false
+		var items := Inventory.decode_slots(slots, slots.size())
+		if items.is_empty():
+			return false
+		decoded.append(items)
+	var freezers := []
+	if modern:
+		var saved_freezers: Variant = snapshot.get("freezers")
+		if not saved_freezers is Array:
+			return false
+		for slots in saved_freezers:
+			if not slots is Array or slots.size() < Inventory.STORAGE_SIZE:
+				return false
+			var items := Inventory.decode_slots(slots, slots.size())
+			if items.is_empty():
+				return false
+			freezers.append(items)
+	var old_seed: int = game.layout_seed
+	var old_expanded: bool = game.expanded_lots
+	var old_garages: Array = game.garage_lots.duplicate()
+	var rebuild: bool = old_seed != seed_value or old_expanded != expanded or (modern and old_garages != garage_lots)
+	if rebuild:
+		game._setup_houses(seed_value, expanded, garage_lots)
+	var opening_count: int = game.openings.size() if modern else game.residential_opening_count if has_rooms else game.original_opening_count
+	var container_count: int = game.containers.size() if modern else game.residential_container_count if has_rooms else game.kitchen_container_count
+	var freezer_count: int = game.containers.filter(func(fixture) -> bool: return not fixture.freezer.is_empty()).size()
+	if (openings.size() != opening_count or containers.size() != container_count
+			or (modern and freezers.size() != freezer_count)
+			or not _valid_container_sizes(game, decoded, snapshot.has("sewing_supplies"), modern)):
+		if rebuild:
+			game._setup_houses(old_seed, old_expanded, old_garages)
+			game._stock_drawer_loot()
+			game._stock_sewing_supplies()
+			game._update_obstacles()
+		return false
 	game.resting_at = null
 	game.player_climb = null
 	game.window_menu_target = null
+	game._stop_chopping()
+	game._stop_sawing()
 	game.inventory.close()
 	game.unarmed_left = 0.0
 	game.shove_pending = false
@@ -127,22 +191,39 @@ func load_run(game) -> bool:
 		var opening = game.openings[i]
 		opening.state = openings[i].x
 		opening.strength = _opening_strength(opening, openings[i])
+		if opening.is_garage:
+			opening.garage_lift = 1.0 if opening.state == opening.State.OPEN else 0.0
 		if not snapshot.has("door_rules") and opening.interior and opening.can_break():
 			opening.state = game.Opening.State.OPEN
 	for i in range(decoded.size()):
+		if not modern:
+			decoded[i].resize(game.containers[i].items.size())
 		game.containers[i].items.assign(decoded[i])
+	if modern:
+		var freezer_index := 0
+		for fixture in game.containers:
+			if not fixture.freezer.is_empty():
+				fixture.freezer.assign(freezers[freezer_index])
+				freezer_index += 1
 	_restore_zombies(game, zombies, not snapshot.has("landscape"))
 	_restore_ground_items(game, snapshot.get("ground_items", []))
 	_restore_blood_stains(game, snapshot.get("blood_stains"))
+	game.landscape.restore_felled_trees(snapshot.get("felled_trees"))
 	if not snapshot.has("sewing_supplies"):
 		game._stock_sewing_supplies()
+	elif not has_rooms:
+		game._move_kitchen_sewing_supplies()
+	if not snapshot.has("edged_skill"):
+		game._stock_axes()
+	if not snapshot.has("garage_handsaws"):
+		game._stock_handsaws()
 	if not snapshot.has("equipment"):
 		game._stock_drawer_loot()
 		for zombie in game.zombies:
 			if zombie.health == 0 and not zombie.has_loot():
 				game._stock_zombie_loot(zombie)
 	for zombie in game.zombies:
-		if zombie.health != 0.0:
+		if zombie.health != 0.0 or zombie.former_player:
 			continue
 		if not snapshot.has("corpse_gear_loot"):
 			zombie.add_clothing_loot()
@@ -151,12 +232,35 @@ func load_run(game) -> bool:
 		elif zombie.loot.is_empty():
 			zombie.stock_wearable_loot()
 	game._update_obstacles()
-	if game.resting_at == null and not game._can_stand(game.player_position, game.PLAYER_RADIUS):
-		game.player_position = game.SHELTER.get_center()
+	if game.round_state == game.RoundState.DEAD and not snapshot.has("character_lives"):
+		game.round_state = game.RoundState.RUNNING
+		game._kill_player(game.death_reason if not game.death_reason.is_empty() else "Герой погиб.")
+	elif game.round_state == game.RoundState.RUNNING and game.resting_at == null and not game._can_stand(game.player_position, game.PLAYER_RADIUS):
+		game.player_position = game._random_house_spawn()
 	game.minimap.restore_exploration(snapshot.get("minimap_explored", {}))
 	game.sewing_skill.restore(snapshot.get("sewing_skill"))
+	game.woodworking_skill.restore(snapshot.get("woodworking_skill"))
+	game.running_skill.restore(snapshot.get("running_skill"))
+	game.strength_skill.restore(snapshot.get("strength_skill"))
+	var blunt: Variant = snapshot.get("blunt_skill")
+	if blunt is Vector2i:
+		game.blunt_skill.restore_progress(blunt.x, blunt.y)
+	var edged: Variant = snapshot.get("edged_skill")
+	if edged is Vector2i:
+		game.edged_skill.restore_progress(edged.x, edged.y)
+	else:
+		game.edged_skill.restore_progress(1, 0)
 	game.nearby = game._nearest_interaction()
 	game._update_view()
+	return true
+
+
+func _valid_container_sizes(game, decoded: Array, expanded_drawers: bool, modern: bool) -> bool:
+	for i in range(decoded.size()):
+		var fixture = game.containers[i]
+		var expected: int = Inventory.STORAGE_SIZE if not expanded_drawers and fixture.is_drawer() else fixture.items.size()
+		if decoded[i].size() < expected or (not modern and decoded[i].size() != expected):
+			return false
 	return true
 
 
@@ -205,28 +309,40 @@ func _restore_player(game, player: Dictionary, snapshot: Dictionary) -> void:
 	game.player_health = roundi(_number(player, "health", game.MAX_HEALTH, 0, game.MAX_HEALTH))
 	game.health_recovery_minutes = _number(player, "health_recovery_minutes", 0.0, 0.0, game.HEALTH_RECOVERY_INTERVAL)
 	game.health_recovery_fraction = _number(player, "health_recovery_fraction", 0.0, 0.0, 1.0)
-	game.integrity = roundi(_number(player, "integrity", game.MAX_INTEGRITY, 0, game.MAX_INTEGRITY))
+	game.overload_damage_minutes = _number(player, "overload_damage_minutes", 0.0, 0.0, game.OVERLOAD_RULES.damage_interval_minutes)
+	game.overload_damage_fraction = _number(player, "overload_damage_fraction", 0.0, 0.0, 1.0)
+	var held: Variant = player.get("weapon_product")
+	game._select_hand_item(held if held is int and Inventory.is_hand_item(held) else Inventory.Product.CROWBAR)
+	if Inventory.is_weapon(game.held_product):
+		game.integrity = roundi(_number(player, "integrity", game.MAX_INTEGRITY, 0, game.MAX_INTEGRITY))
 	game.stamina = _number(player, "stamina", game.MAX_STAMINA, 0, game.MAX_STAMINA)
 	game.hunger = _number(player, "hunger", 0, 0, 100)
 	game.thirst = _number(player, "thirst", 0, 0, 100)
+	game.fatigue = _number(player, "fatigue", 0, 0, 100)
 	game.sprint_exhausted = player.get("exhausted") == true
 	var rest: Variant = player.get("rest")
 	var exit_point: Variant = player.get("rest_exit")
 	if rest is int and rest >= 0 and rest < game.rest_places.size() and _world_point(exit_point, game.PLAY_AREA):
 		game.resting_at = game.rest_places[rest]
 		game.rest_exit_position = exit_point
-	game.round_state = roundi(_number(snapshot, "round_state", game.RoundState.RUNNING, game.RoundState.RUNNING, game.RoundState.DEAD))
+	var was_dead: bool = snapshot.get("round_state") == game.RoundState.DEAD or game.player_health == 0
+	game.round_state = game.RoundState.DEAD if was_dead else game.RoundState.RUNNING
 	game.death_reason = str(snapshot.get("death_reason", ""))
 	game.spawn_left = _number(snapshot, "spawn_left", float(game.settings.values.spawn_seconds), 0, game.settings.max_spawn() * (1.0 + float(game.ZOMBIE_RULES.spawn_jitter)))
 	game.world_time = _number(snapshot, "world_time", game.START_TIME, 0, 1.0e12)
+	game.character_started_at = _number(player, "started_at", minf(game.START_TIME, game.world_time), 0, game.world_time)
+	game.zombies_killed = roundi(_number(player, "zombies_killed", 0, 0, 2147483647))
 	game.restore_calendar_start(snapshot.get("calendar_start"))
 	var alarm := _number(snapshot, "alarm_at", -1, -1, 1.0e12)
 	game.alarm_at = alarm if alarm > game.world_time and alarm - game.world_time <= game.DAY_DURATION else -1.0
 	game.sleep_until = -1.0
-	if game.resting_at != null and game.resting_at.is_bed and game.round_state == game.RoundState.RUNNING:
+	game.sleep_on_ground = false
+	var sleeping_on_ground: bool = player.get("sleep_on_ground") == true and game.resting_at == null
+	if game.round_state == game.RoundState.RUNNING and (sleeping_on_ground or (game.resting_at != null and game.resting_at.is_bed)):
 		var wake_at := _number(snapshot, "sleep_until", -1, -1, 1.0e12)
 		if wake_at > game.world_time and wake_at - game.world_time <= game.DAY_DURATION:
 			game.sleep_until = wake_at
+			game.sleep_on_ground = sleeping_on_ground
 	if snapshot.get("rng_state") is int:
 		game.rng.state = snapshot.rng_state
 
@@ -260,6 +376,9 @@ func _restore_zombies(game, zombies: Array, legacy_movement: bool) -> void:
 		if footwear is int and (footwear == -1 or Inventory.is_footwear(footwear)):
 			zombie.footwear = footwear
 		zombie.health = remaining
+		zombie.former_player = entry.get("former_player") == true
+		if zombie.former_player and zombie.health == 0:
+			zombie.reanimate_at = _number(entry, "reanimate_at", -1, -1, 1.0e12)
 		zombie.alert = _number(entry, "alert", 0, 0, game.NOISE_MEMORY)
 		zombie.heard_player = entry.get("heard_player") == true
 		zombie.door_hit_left = _number(entry, "door_hit_left", 0, 0, game.DOOR_HIT_INTERVAL)
@@ -274,7 +393,14 @@ func _restore_zombies(game, zombies: Array, legacy_movement: bool) -> void:
 			zombie.wander_left = _number(entry, "wander_left", 0, 0, 15)
 		zombie.voice_left = _number(entry, "voice_left", 3, 0, 120) if entry.has("voice_left") else game.rng.randf_range(1.0, 9.0)
 		zombie.growling = entry.get("growling") == true
-		if zombie.health == 0:
+		if zombie.former_player:
+			var contents: Variant = entry.get("loot")
+			zombie.loot.resize(Inventory.STORAGE_SIZE)
+			if contents is Array and contents.size() >= Inventory.STORAGE_SIZE:
+				var decoded := Inventory.decode_slots(contents, contents.size())
+				if not decoded.is_empty():
+					zombie.loot.assign(decoded)
+		elif zombie.health == 0:
 			var saved_loot: Variant = entry.get("loot")
 			zombie.loot.assign(Inventory.decode_slots(saved_loot, Inventory.STORAGE_SIZE))
 			if saved_loot is Array and saved_loot.size() == Inventory.STORAGE_SIZE:

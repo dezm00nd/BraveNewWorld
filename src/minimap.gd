@@ -33,8 +33,8 @@ class MapChunk:
 
 var _landscape: Landscape
 var _houses: Array[Rect2]
+var _garages: Array[Rect2]
 var _roads: Array[Rect2]
-var _shelter: Rect2
 var _bounds: Rect2
 var _cell_size: float
 var _map_size: Vector2i
@@ -48,11 +48,11 @@ var _dragging := false
 var _font := ThemeDB.fallback_font
 
 
-func configure(terrain: Landscape, houses: Array[Rect2], roads: Array[Rect2], shelter: Rect2, pixels_per_meter: float) -> void:
+func configure(terrain: Landscape, houses: Array[Rect2], garages: Array[Rect2], roads: Array[Rect2], pixels_per_meter: float) -> void:
 	_landscape = terrain
 	_houses = houses
+	_garages = garages
 	_roads = roads
-	_shelter = shelter
 	_bounds = terrain.bounds
 	_cell_size = CELL_METERS * pixels_per_meter
 	_map_size = Vector2i((_bounds.size / _cell_size).ceil())
@@ -208,12 +208,13 @@ func _paint_chunk(chunk: MapChunk, key: Vector2i) -> void:
 
 
 func _cell_color(point: Vector2) -> Color:
-	if _shelter.has_point(point):
-		return Color("#c0ab76")
 	if _landscape.town.has_point(point):
 		for house in _houses:
 			if house.has_point(point):
 				return Color("#a39077")
+		for garage in _garages:
+			if garage.has_point(point):
+				return Color("#8b8e87")
 		for road in _roads:
 			if road.has_point(point):
 				return Color("#5c6667")

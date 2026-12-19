@@ -1,6 +1,9 @@
 extends Node
 
 const BUSES := {"player_steps": "PlayerSteps", "zombie_steps": "ZombieSteps", "hits": "Impacts", "music": "Music"}
+# Each stroke pair in handsaw_loop.wav changes direction at 54% of its duration.
+const SAW_STROKE_BOUNDARIES := [0.0, 0.82, 1.58, 2.37, 3.22, 4.02, 4.85]
+const SAW_TURN_PHASE := 0.54
 var SAMPLE_RATE := GameData.integer("audio.sample_rate")
 var UI_SOUNDS: Dictionary = GameData.read("audio.ui_sounds")
 var EFFECTS: Dictionary = GameData.read("audio.effects")
@@ -19,6 +22,13 @@ var _growl_gain := GameData.number("audio.zombie_growl_gain")
 var _local_steps: Array[AudioStreamPlayer] = []
 var _music: Array[AudioStreamPlayer] = []
 var _tracks: Array[AudioStream] = []
+var _cloth_tear := AudioStreamPlayer.new()
+var _tree_chop := AudioStreamPlayer.new()
+var _saw := AudioStreamPlayer.new()
+var _rain := AudioStreamPlayer.new()
+var _thunder := AudioStreamPlayer.new()
+var _last_thunder := -1
+var _saw_output_latency := 0.0
 var _listener: AudioListener2D
 var _music_slot := 0
 var _track_index := -1
@@ -53,6 +63,14 @@ func _ready() -> void:
 	_listener = AudioListener2D.new()
 	add_child(_listener)
 	_listener.make_current()
+	_cloth_tear.volume_db = -6.0
+	add_child(_cloth_tear)
+	_tree_chop.volume_db = -5.0
+	add_child(_tree_chop)
+	_saw.volume_db = -7.0
+	add_child(_saw)
+	add_child(_rain)
+	add_child(_thunder)
 	_voices = _make_spatial_voices(GameData.integer("audio.spatial_voices"))
 	_vocal_voices = _make_spatial_voices(GameData.integer("audio.zombie_voices"))
 	for i in range(GameData.integer("audio.player_voices")):
@@ -115,6 +133,31 @@ func set_listener(position: Vector2) -> void:
 	_listener.global_position = position
 
 
+func set_weather(rain: float, sheltered: bool, lightning: int) -> void:
+	if _headless:
+		return
+	if rain <= 0.01:
+		if _rain.playing:
+			_rain.stop()
+	else:
+		_rain.volume_db = linear_to_db(rain) - (23.0 if sheltered else 12.0)
+		if not _rain.playing:
+			_play_loop(_rain, "weather_rain")
+	if lightning == -1 or lightning == _last_thunder:
+		return
+	_last_thunder = lightning
+	var clip := _sample("weather_thunder")
+	if clip != null:
+		_thunder.stream = clip
+		_thunder.volume_db = -18.0 if sheltered else -9.0
+		_thunder.play()
+
+
+func stop_weather() -> void:
+	_rain.stop()
+	_thunder.stop()
+
+
 func play(sound: String) -> void:
 	if not _headless:
 		_players[sound].play()
@@ -140,6 +183,72 @@ func play_step(zombie: bool, position: Vector2, running := false) -> void:
 
 func play_at(sound: String, position: Vector2, bus := "Impacts", pitch := 1.0, gain := -4.0) -> void:
 	_play_spatial(_voices, sound, position, bus, pitch, gain)
+
+
+func start_cloth_tear() -> void:
+	_play_loop(_cloth_tear, "cloth_tear")
+
+
+func _play_loop(player: AudioStreamPlayer, sound: String) -> void:
+	if _headless:
+		return
+	var clip := _sample(sound)
+	if clip == null:
+		return
+	# Keep the source sample unchanged for any other use of the effect.
+	var loop := clip.duplicate() as AudioStream
+	if loop is AudioStreamWAV:
+		loop.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		loop.loop_end = roundi(loop.get_length() * loop.mix_rate)
+	elif loop is AudioStreamMP3 or loop is AudioStreamOggVorbis:
+		loop.loop = true
+	player.stream = loop
+	player.play()
+
+
+func stop_cloth_tear() -> void:
+	_cloth_tear.stop()
+	_cloth_tear.stream = null
+
+
+func play_tree_chop() -> void:
+	if _headless:
+		return
+	var clip := _sample("wood_hit")
+	if clip != null:
+		_tree_chop.stream = clip
+		_tree_chop.play()
+
+
+func stop_tree_chop() -> void:
+	_tree_chop.stop()
+	_tree_chop.stream = null
+
+
+func start_saw() -> void:
+	_play_loop(_saw, "handsaw")
+	if _saw.playing:
+		_saw_output_latency = AudioServer.get_output_latency()
+
+
+func stop_saw() -> void:
+	_saw.stop()
+	_saw.stream = null
+
+
+func saw_stroke_position(elapsed: float) -> float:
+	var loop_length: float = SAW_STROKE_BOUNDARIES.back()
+	if _saw.playing and _saw.stream.get_length() > 0.0:
+		var audible_position := _saw.get_playback_position() + AudioServer.get_time_since_last_mix() - _saw_output_latency
+		if audible_position < 0.0 and elapsed < _saw_output_latency:
+			return 0.0
+		elapsed = audible_position * loop_length / _saw.stream.get_length()
+	var position := fposmod(elapsed, loop_length)
+	for i in range(1, SAW_STROKE_BOUNDARIES.size()):
+		if position < SAW_STROKE_BOUNDARIES[i]:
+			var phase := inverse_lerp(SAW_STROKE_BOUNDARIES[i - 1], SAW_STROKE_BOUNDARIES[i], position)
+			return smoothstep(0.0, SAW_TURN_PHASE, phase) - smoothstep(SAW_TURN_PHASE, 1.0, phase)
+	return 0.0
 
 
 func play_zombie_voice(position: Vector2, pursuing: bool) -> void:

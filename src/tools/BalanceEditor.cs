@@ -209,6 +209,7 @@ namespace BraveNewWorldTools
                     world.Execute("INSERT INTO legacy_house_parameters SELECT * FROM parameters AS active WHERE key GLOB 'house.*' " +
                         "AND NOT EXISTS (SELECT 1 FROM legacy_house_parameters AS archived WHERE archived.key = active.key)");
                     world.Execute("DELETE FROM parameters WHERE key GLOB 'house.*'");
+                    world.Execute("DELETE FROM parameters WHERE key = 'map.shelter'");
                     world.Execute("COMMIT");
                 }
                 catch
@@ -219,7 +220,10 @@ namespace BraveNewWorldTools
             }
             using (Sqlite balance = new Sqlite(DataFiles.PathFor(directory, "balance"), true))
                 balance.AddMissingParameters(DataFiles.PathFor(stockDirectory, "balance"), "doors.window_*");
-            AddEffectDefaults(DataFiles.PathFor(directory, "audio"), DataFiles.PathFor(stockDirectory, "audio"), "glass_break");
+            using (Sqlite world = new Sqlite(DataFiles.PathFor(directory, "world"), true))
+                world.AddMissingParameters(DataFiles.PathFor(stockDirectory, "world"), "map.garage_chance");
+            AddEffectDefaults(DataFiles.PathFor(directory, "audio"), DataFiles.PathFor(stockDirectory, "audio"),
+                "glass_break", "cloth_tear", "handsaw", "weather_rain", "weather_thunder");
         }
 
         public static void MigrateZombiePopulation(string directory, string stockDirectory)
@@ -288,6 +292,8 @@ namespace BraveNewWorldTools
                 db.Execute("UPDATE main.parameters SET (value, label) = " +
                     "(SELECT value, label FROM stock.parameters WHERE key = 'weapon.door_damage') " +
                     "WHERE key = 'weapon.door_damage' AND CAST(value AS INTEGER) = 1");
+                db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
+                    "WHERE key = 'weapon.type' OR key GLOB 'weapon_axe.*'");
             }
             MigrateCombatStat(DataFiles.PathFor(directory, "balance"), DataFiles.PathFor(stockDirectory, "balance"),
                 "zombie.health", "zombie.health_deviation");
@@ -333,15 +339,18 @@ namespace BraveNewWorldTools
                     "(key = 'doors.window_strength' AND CAST(value AS INTEGER) = 1) OR " +
                     "(key = 'survival.thirst_rate' AND CAST(value AS REAL) = 0.35)");
                 db.Execute("UPDATE main.parameters AS current SET label = (SELECT label FROM stock.parameters WHERE key = current.key) " +
-                    "WHERE key IN ('zombie.damage', 'doors.strength', 'sewing.repair_points')");
+                    "WHERE key IN ('zombie.damage', 'doors.strength', 'sewing.repair_points', 'survival.carry_limit')");
                 db.Execute("UPDATE main.parameters SET value = (SELECT value FROM stock.parameters WHERE key = 'sewing.repair_points') " +
                     "WHERE key = 'sewing.repair_points' AND CAST(value AS INTEGER) = 25 " +
                     "AND NOT EXISTS (SELECT 1 FROM main.parameters WHERE key = 'sewing.needle_wear')");
                 db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
                     "WHERE key GLOB 'unarmed.*' OR key GLOB 'survival.health_recovery_*' " +
                     "OR key = 'survival.clothing_wear_per_hit' OR key = 'zombie.damage_spread' OR key GLOB 'zombie_hit.*' " +
-                    "OR key GLOB 'sewing.*'");
-                db.Execute("DELETE FROM main.parameters WHERE key = 'player.run_speed'");
+                    "OR key GLOB 'sewing.*' OR key = 'zombie.player_reanimation_minutes' " +
+                    "OR key GLOB 'storage.*' OR key = 'doors.garage_strength' OR key GLOB 'woodcutting.*' OR key GLOB 'fatigue.*' " +
+                    "OR key GLOB 'running.*' OR key GLOB 'strength.*' OR key GLOB 'overload.*' OR key GLOB 'weather.*' " +
+                    "OR key IN ('player.fence_vault_cost', 'player.vision_degrees')");
+                db.Execute("DELETE FROM main.parameters WHERE key IN ('player.run_speed', 'zombie.shelter_margin')");
             }
         }
 
@@ -385,7 +394,11 @@ namespace BraveNewWorldTools
                 db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
                     "WHERE key GLOB 'item.shirt.*' OR key GLOB 'item.jeans.*' " +
                     "OR key GLOB 'item.sneakers.*' OR key GLOB 'item.dress_shoes.*' " +
-                    "OR key GLOB 'item.needle.*' OR key GLOB 'item.thread.*' OR key GLOB 'item.rags.*' OR key GLOB 'item.denim.*'");
+                    "OR key GLOB 'item.needle.*' OR key GLOB 'item.thread.*' OR key GLOB 'item.rags.*' OR key GLOB 'item.denim.*' " +
+                    "OR key GLOB 'item.log.*' OR key GLOB 'item.branch.*' OR key GLOB 'item.long_branch.*' " +
+                    "OR key GLOB 'item.board.*' OR key GLOB 'item.handsaw.*'");
+                db.Execute("UPDATE main.parameters SET value = (SELECT value FROM stock.parameters WHERE key = 'item.branch.name') " +
+                    "WHERE key = 'item.branch.name' AND value = ?", DataFiles.Json.Serialize("Ветка"));
             }
         }
 
@@ -573,8 +586,8 @@ namespace BraveNewWorldTools
 
     internal sealed class EditorWindow : Form
     {
-        private static readonly string[] ItemSections = { "Продукты", "Аксессуары", "Оружие", "Одежда", "Швейные принадлежности" };
-        private static readonly string[] ItemColumnOrder = { "name", "grams", "loot_chance", "points_per_hit" };
+        private static readonly string[] ItemSections = { "Продукты", "Аксессуары", "Оружие", "Инструменты", "Одежда", "Швейные принадлежности", "Материалы" };
+        private static readonly string[] ItemColumnOrder = { "name", "type", "grams", "loot_chance", "points_per_hit" };
         private readonly string directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
         private readonly ComboBox database = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 178 };
         private readonly TextBox search = new TextBox { Width = 260 };

@@ -5,17 +5,22 @@ signal nearby_stack_removed(stack: Stack)
 
 enum Product {
 	SODA, SANDWICH, SAUSAGES, CHEESE, MILK, ANALOG_WATCH, DIGITAL_WATCH, CROWBAR,
-	SHIRT, JEANS, SNEAKERS, DRESS_SHOES, NEEDLE, THREAD, RAGS, DENIM,
+	SHIRT, JEANS, SNEAKERS, DRESS_SHOES, NEEDLE, THREAD, RAGS, DENIM, AXE, LOG, SMALL_BRANCH, LONG_BRANCH,
+	HANDSAW, BOARD,
 }
 
 const ITEM_KEYS := [
 	"soda", "sandwich", "sausages", "cheese", "milk", "analog_watch", "digital_watch", "crowbar",
-	"shirt", "jeans", "sneakers", "dress_shoes", "needle", "thread", "rags", "denim",
+	"shirt", "jeans", "sneakers", "dress_shoes", "needle", "thread", "rags", "denim", "axe", "log", "branch", "long_branch",
+	"handsaw", "board",
 ]
 const BODY_SLOT := 1
 const LEGS_SLOT := 2
 const FOOTWEAR_SLOT := 4
-const EQUIPMENT_LABELS := ["Голова", "Тело", "Ноги", "Руки", "Обувь", "Оружие в руках", "Аксессуар 1", "Аксессуар 2"]
+const WEAPON_SLOT := 5
+const BLUNT_WEAPON := "Дробящее оружие"
+const EDGED_WEAPON := "Рубящее оружие"
+const EQUIPMENT_LABELS := ["Голова", "Тело", "Ноги", "Руки", "Обувь", "В руках", "Аксессуар 1", "Аксессуар 2"]
 const ACCESSORY_START := 6
 const STORAGE_SIZE := 4
 const FULL_SEWING_SUPPLY := 1000
@@ -33,11 +38,13 @@ const GROUND_GROUP := 0
 const LEFT_LIST := Rect2(268, 244, 299, ROW_HEIGHT * VISIBLE_ROWS)
 const SPLIT_PACK_LIST := Rect2(588, 244, 344, ROW_HEIGHT * VISIBLE_ROWS)
 const FULL_PACK_LIST := Rect2(268, 244, 664, ROW_HEIGHT * VISIBLE_ROWS)
+const FRIDGE_TAB := Rect2(268, 560, 146, 34)
+const FREEZER_TAB := Rect2(420, 560, 147, 34)
 
 enum Page { CLOSED, PACK, EQUIPMENT, CHARACTER }
 enum Side { NONE, STORAGE, PACK, EQUIPMENT }
 enum Drop { CANCELLED, MOVED, PARTIAL, TOO_HEAVY }
-enum ItemAction { USE, REPAIR, TEAR, DROP }
+enum ItemAction { USE, REPAIR, TEAR, DROP, SAW }
 
 class Stack:
 	var product: int
@@ -56,6 +63,7 @@ class Stack:
 
 class NearbyGroup:
 	var id: int
+	var former_player := false
 	var items: Array[Stack] = []
 
 	func _init(group_id: int) -> void:
@@ -66,6 +74,11 @@ var pack: Array[Stack] = []
 var storage: Array[Stack] = []
 var equipment: Array[Stack] = []
 var storage_title := ""
+var storage_capacity := 0
+var freezer_selected := false
+var _main_capacity := 0
+var _main_storage: Array[Stack] = []
+var _freezer_storage: Array[Stack] = []
 var nearby_open := false
 var nearby_headers := {}
 var _nearby_groups: Array[NearbyGroup] = []
@@ -124,11 +137,17 @@ func damage_clothing(slot: int, wear: int) -> String:
 	return item(garment.product).name
 
 
-func open(title := "", items: Array[Stack] = []) -> void:
+func open(title := "", items: Array[Stack] = [], capacity := 0, freezer: Array[Stack] = []) -> void:
 	cancel_drag()
 	menu_stack = null
 	storage = items
 	storage_title = title
+	_main_storage = items
+	_freezer_storage = freezer
+	_main_capacity = capacity
+	storage_capacity = capacity
+	freezer_selected = false
+	_keep_storage_slot()
 	_reset_nearby_groups()
 	page = Page.PACK
 	pack_scroll = 0
@@ -149,7 +168,10 @@ func update_nearby(groups: Array[NearbyGroup]) -> void:
 
 
 func nearby_group_label(group: NearbyGroup) -> String:
-	return "Земля" if group.id == GROUND_GROUP else "Зомби %d" % _nearby_numbers[group.id]
+	if group.id == GROUND_GROUP:
+		return "Земля"
+	var label := "Погибший персонаж" if group.former_player else "Зомби"
+	return "%s %d" % [label, _nearby_numbers[group.id]]
 
 
 func nearby_group_collapsed(group: NearbyGroup) -> bool:
@@ -202,10 +224,43 @@ func close() -> void:
 	menu_stack = null
 	storage = []
 	storage_title = ""
+	storage_capacity = 0
+	_main_storage = []
+	_freezer_storage = []
+	freezer_selected = false
 	_reset_nearby_groups()
 	page = Page.CLOSED
 	pack_scroll = 0
 	storage_scroll = 0
+
+
+func has_freezer() -> bool:
+	return not _freezer_storage.is_empty()
+
+
+func select_storage_tab(position: Vector2) -> bool:
+	if not has_freezer() or not (FRIDGE_TAB.has_point(position) or FREEZER_TAB.has_point(position)):
+		return false
+	cancel_drag()
+	menu_stack = null
+	freezer_selected = FREEZER_TAB.has_point(position)
+	storage = _freezer_storage if freezer_selected else _main_storage
+	storage_capacity = GameData.integer("storage.freezer_grams") if freezer_selected else _main_capacity
+	storage_scroll = 0
+	_keep_storage_slot()
+	return true
+
+
+func _keep_storage_slot() -> void:
+	if storage_capacity > 0 and not storage.has(null):
+		storage.append(null)
+
+
+func storage_weight() -> int:
+	var grams := 0
+	for stack in storage:
+		grams += stack_weight(stack)
+	return grams
 
 
 func cancel_drag() -> void:
@@ -254,7 +309,7 @@ func start_drag(position: Vector2) -> void:
 			return
 
 
-func open_item_menu(mouse: Vector2, viewport: Rect2) -> void:
+func open_item_menu(mouse: Vector2, viewport: Rect2, handsaw_ready := false) -> void:
 	cancel_drag()
 	menu_stack = null
 	menu_side = Side.NONE
@@ -264,22 +319,26 @@ func open_item_menu(mouse: Vector2, viewport: Rect2) -> void:
 		menu_side = Side.PACK
 	else:
 		var storage_index := slot_at(Side.STORAGE, mouse)
-		if storage_index >= 0 and storage[storage_index] != null and is_clothing(storage[storage_index].product):
-			menu_stack = storage[storage_index]
-			menu_side = Side.STORAGE
+		if storage_index >= 0 and storage[storage_index] != null:
+			var product := storage[storage_index].product
+			if is_clothing(product) or (handsaw_ready and product == Product.LOG):
+				menu_stack = storage[storage_index]
+				menu_side = Side.STORAGE
 	if menu_stack == null:
 		return
-	var rows := menu_actions().size()
+	var rows := menu_actions(handsaw_ready).size()
 	var size := Vector2(ITEM_MENU_WIDTH, ITEM_MENU_ROW_HEIGHT * rows)
 	var anchor := (mouse + Vector2(6, 6)).clamp(viewport.position, viewport.end - size)
 	menu_rect = Rect2(anchor, size)
 
 
-func menu_actions() -> Array[int]:
+func menu_actions(handsaw_ready := false) -> Array[int]:
 	var actions: Array[int] = []
 	var product := menu_stack.product
-	if product == Product.CROWBAR or is_food(product):
+	if is_hand_item(product) or is_food(product):
 		actions.append(ItemAction.USE)
+	elif product == Product.LOG and handsaw_ready:
+		actions.append(ItemAction.SAW)
 	elif is_clothing(product):
 		if menu_stack.durability < 100:
 			actions.append(ItemAction.REPAIR)
@@ -292,11 +351,12 @@ func menu_actions() -> Array[int]:
 func menu_action_label(action: int) -> String:
 	match action:
 		ItemAction.USE:
-			if menu_stack.product == Product.CROWBAR:
+			if is_hand_item(menu_stack.product):
 				return "Взять в руки"
 			return "Выпить" if item(menu_stack.product).drink else "Съесть"
 		ItemAction.REPAIR: return "Починить"
 		ItemAction.TEAR: return "Распороть на ткань" if menu_stack.product == Product.JEANS else "Порвать на тряпки"
+		ItemAction.SAW: return "Распилить на доски"
 	return "Выбросить стопку" if menu_stack.quantity > 1 else "Выбросить"
 
 
@@ -305,12 +365,16 @@ func drop(position: Vector2) -> int:
 		return Drop.CANCELLED
 	for side in _visible_sides():
 		var index := slot_at(side, position)
-		if side == Side.PACK and index < 0 and list_rect(side).has_point(position):
-			index = pack.size()
+		if index < 0 and list_rect(side).has_point(position):
+			if side == Side.PACK:
+				index = pack.size()
+			elif side == Side.STORAGE and storage_capacity > 0:
+				index = storage.size()
 		if index >= 0:
 			var result := _transfer(side, index)
 			cancel_drag()
 			scroll_pack(0)
+			_keep_storage_slot()
 			if nearby_open and result == Drop.MOVED:
 				_rebuild_nearby_rows()
 			return result
@@ -364,10 +428,20 @@ func _transfer(side: int, index: int) -> int:
 				break
 	if destination != null and not _can_merge(destination, stack):
 		return Drop.CANCELLED
+	var amount := stack.quantity
+	if storage_capacity > 0:
+		var grams := unit_weight(stack)
+		amount = mini(amount, floori(float(storage_capacity - storage_weight()) / grams))
+		if amount <= 0:
+			return Drop.TOO_HEAVY
 	if destination == null:
-		_put(side, index, stack)
+		var stored := stack if amount == stack.quantity else Stack.new(stack.product, amount, stack.variant, stack.durability, stack.sewing_charge)
+		_put(side, index, stored)
 	else:
-		destination.quantity += stack.quantity
+		destination.quantity += amount
+	if amount < stack.quantity:
+		stack.quantity -= amount
+		return Drop.PARTIAL
 	_put(drag_side, drag_index, null)
 	return Drop.MOVED
 
@@ -386,7 +460,7 @@ func _transfer_equipment(side: int, index: int) -> int:
 		return Drop.CANCELLED
 	if drag_side == Side.EQUIPMENT and destination != null and not _fits_slot(destination.product, drag_index):
 		return Drop.CANCELLED
-	var change := _stack_weight(stack) - _stack_weight(destination)
+	var change := stack_weight(stack) - stack_weight(destination)
 	if (side == Side.PACK and change > 0 and weight() + change > weight_limit()) or (drag_side == Side.PACK and change < 0 and weight() - change > weight_limit()):
 		return Drop.TOO_HEAVY
 	_put(drag_side, drag_index, destination)
@@ -442,7 +516,18 @@ static func display_name(stack: Stack) -> String:
 
 
 static func item(product: int) -> Dictionary:
-	return GameData.section("weapon" if product == Product.CROWBAR else "item." + ITEM_KEYS[product])
+	match product:
+		Product.CROWBAR: return GameData.section("weapon")
+		Product.AXE: return GameData.section("weapon_axe")
+	return GameData.section("item." + ITEM_KEYS[product])
+
+
+static func is_weapon(product: int) -> bool:
+	return product == Product.CROWBAR or product == Product.AXE
+
+
+static func is_hand_item(product: int) -> bool:
+	return is_weapon(product) or product == Product.HANDSAW
 
 
 static func is_food(product: int) -> bool:
@@ -454,7 +539,11 @@ static func is_sewing_supply(product: int) -> bool:
 
 
 static func is_stackable(product: int) -> bool:
-	return is_food(product) or is_sewing_supply(product)
+	return is_food(product) or is_sewing_supply(product) or is_wood(product)
+
+
+static func is_wood(product: int) -> bool:
+	return product in [Product.LOG, Product.SMALL_BRANCH, Product.LONG_BRANCH, Product.BOARD]
 
 
 static func has_sewing_charge(product: int) -> bool:
@@ -462,8 +551,9 @@ static func has_sewing_charge(product: int) -> bool:
 
 
 static func _can_merge(destination: Stack, source: Stack) -> bool:
-	return destination != null and is_stackable(source.product) and destination.product == source.product \
+	return (destination != null and is_stackable(source.product) and destination.product == source.product
 		and destination.sewing_charge == source.sewing_charge
+		and (not is_wood(source.product) or destination.variant == source.variant))
 
 
 static func garment_material(product: int) -> int:
@@ -519,7 +609,7 @@ func _spend_sewing_supply(stack: Stack, amount: int) -> void:
 func can_tear_garment(garment: Stack, side: int, amount: int) -> bool:
 	if not is_clothing(garment.product) or amount <= 0 or not _items(side).has(garment):
 		return false
-	var freed := _stack_weight(garment) if side == Side.PACK else 0
+	var freed := stack_weight(garment) if side == Side.PACK else 0
 	var fabric_grams := int(item(garment_material(garment.product)).grams) * amount
 	return weight() - freed + fabric_grams <= weight_limit()
 
@@ -537,16 +627,21 @@ func tear_garment(garment: Stack, side: int, amount: int) -> bool:
 	return true
 
 
-static func required_food_count() -> int:
-	var count := 0
-	for product in range(Product.ANALOG_WATCH):
-		if item(product).loot_chance > 0.0:
-			count += 1
-	return count
+static func base_weight_limit() -> int:
+	return GameData.integer("survival.carry_limit")
 
 
 static func weight_limit() -> int:
-	return GameData.integer("survival.carry_limit")
+	return base_weight_limit() * 3
+
+
+static func overload_level(grams: int) -> int:
+	var base := base_weight_limit()
+	if grams > base * 2:
+		return 3
+	if grams * 2 > base * 3:
+		return 2
+	return 1 if grams > base else 0
 
 
 func dragged_stack() -> Stack:
@@ -569,6 +664,28 @@ func take_one_from_pack(index: int) -> void:
 		scroll_pack(0)
 
 
+func has_log(log: Stack, side: int) -> bool:
+	return log != null and log.product == Product.LOG and log.quantity > 0 and side in [Side.PACK, Side.STORAGE] and _items(side).has(log)
+
+
+func take_one_log(log: Stack, side: int) -> bool:
+	if log.product != Product.LOG or log.quantity <= 0 or side not in [Side.PACK, Side.STORAGE]:
+		return false
+	var index := _items(side).find(log)
+	if index < 0:
+		return false
+	if side == Side.PACK:
+		take_one_from_pack(index)
+	else:
+		log.quantity -= 1
+		if log.quantity == 0:
+			if nearby_open:
+				nearby_stack_removed.emit(log)
+			else:
+				_put(side, index, null)
+	return true
+
+
 func remove_pack_stack(index: int) -> Stack:
 	var stack := pack[index]
 	pack.remove_at(index)
@@ -578,7 +695,7 @@ func remove_pack_stack(index: int) -> Stack:
 
 
 func take_into_pack(stack: Stack) -> int:
-	var grams: int = item(stack.product).grams
+	var grams := unit_weight(stack)
 	var quantity := mini(stack.quantity, floori(float(weight_limit() - weight()) / grams))
 	if quantity <= 0:
 		return 0
@@ -599,29 +716,17 @@ func _add_pack_units(stack: Stack, quantity: int) -> void:
 func weight() -> int:
 	var grams := 0
 	for stack in pack:
-		grams += _stack_weight(stack)
+		grams += stack_weight(stack)
 	return grams
 
 
-func _stack_weight(stack: Stack) -> int:
-	return stack.quantity * int(item(stack.product).grams) if stack != null else 0
+static func unit_weight(stack: Stack) -> int:
+	# Timber carries its actual grams per piece in the variant field.
+	return stack.variant if is_wood(stack.product) else int(item(stack.product).grams)
 
 
-func has_required_food() -> bool:
-	var needed := required_food_count()
-	return needed > 0 and distinct_count() == needed
-
-
-func distinct_count() -> int:
-	var kinds := 0
-	for stack in pack:
-		if stack != null and is_food(stack.product) and item(stack.product).loot_chance > 0.0:
-			kinds |= 1 << stack.product
-	var found := 0
-	for product in range(Product.ANALOG_WATCH):
-		if (kinds & (1 << product)) != 0:
-			found += 1
-	return found
+static func stack_weight(stack: Stack) -> int:
+	return stack.quantity * unit_weight(stack) if stack != null else 0
 
 
 static func encode_slots(items: Array[Stack]) -> Array:
@@ -633,6 +738,8 @@ static func encode_slots(items: Array[Stack]) -> Array:
 			encoded.append(Vector4i(stack.product, stack.quantity, stack.variant, stack.durability))
 		elif has_sewing_charge(stack.product):
 			encoded.append(Vector3i(stack.product, stack.quantity, stack.sewing_charge))
+		elif is_wood(stack.product) or (is_weapon(stack.product) and stack.variant > 0):
+			encoded.append(Vector3i(stack.product, stack.quantity, stack.variant))
 		else:
 			encoded.append(Vector2i(stack.product, stack.quantity))
 	return encoded
@@ -651,7 +758,11 @@ static func decode_slots(encoded: Variant, size: int, weight_limit := 0) -> Arra
 		elif entry.x >= 0 and entry.x < ITEM_KEYS.size() and entry.y > 0 and (is_stackable(entry.x) or entry.y == 1):
 			var styled := is_clothing(entry.x)
 			var charged := has_sewing_charge(entry.x)
-			if (styled and entry is Vector2i) or (not styled and entry is Vector4i) or (not styled and not charged and entry is Vector3i):
+			var worn_weapon: bool = is_weapon(entry.x) and entry is Vector3i
+			var timber := is_wood(entry.x)
+			if (styled and entry is Vector2i) or (not styled and entry is Vector4i) or (timber and not entry is Vector3i):
+				return []
+			if entry is Vector3i and not (styled or charged or worn_weapon or timber):
 				return []
 			var style: int = entry.z if styled else 0
 			var limit := Clothing.SHIRT_VARIANTS if entry.x == Product.SHIRT else Clothing.DENIM_VARIANTS
@@ -659,8 +770,13 @@ static func decode_slots(encoded: Variant, size: int, weight_limit := 0) -> Arra
 			var charge: int = entry.z if charged and entry is Vector3i else FULL_SEWING_SUPPLY
 			if style < 0 or style >= limit or durability < 1 or durability > 100 or charge < 1 or charge > FULL_SEWING_SUPPLY:
 				return []
-			grams += entry.y * int(item(entry.x).grams)
-			items.append(Stack.new(entry.x, entry.y, style, durability, charge))
+			if worn_weapon or timber:
+				if entry.z <= 0:
+					return []
+				style = entry.z
+			var stack := Stack.new(entry.x, entry.y, style, durability, charge)
+			grams += stack_weight(stack)
+			items.append(stack)
 		else:
 			return []
 	return items if weight_limit == 0 or grams <= weight_limit else []

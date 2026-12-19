@@ -5,6 +5,9 @@ const CHUNK_METERS := 40.0
 const GROUND_SAMPLES := 80
 const CACHE_LIMIT := 64
 const MAX_CROWN_METERS := 4.2
+const YOUNG_TRUNK_MIN_RADIUS := 0.05
+const YOUNG_TRUNK_MAX_RADIUS := 0.25
+const MATURE_TRUNK_MAX_RADIUS := 0.48
 const BRANCH_SPEED := 0.5
 enum Water { LAND, SHALLOW, DEEP }
 
@@ -25,6 +28,7 @@ var river_positions := PackedFloat32Array()
 var ford_offset := 0.0
 var chunks := {}
 var crown_texture: Texture2D
+var felled_trees := {}
 
 
 func _init(settlement: Rect2, pixels_per_meter: float) -> void:
@@ -53,6 +57,7 @@ func populate(world_seed: int) -> void:
 				var radius := Vector2(random.randf_range(65.0, 235.0), random.randf_range(45.0, 170.0))
 				lakes.append(Rect2(center - radius, radius * 2.0))
 	chunks.clear()
+	felled_trees.clear()
 
 
 func _water(point: Vector2) -> Water:
@@ -117,10 +122,62 @@ func _chunk(coord: Vector2i) -> Chunk:
 				continue
 			var forest := vegetation.get_noise_2dv(meters)
 			if forest > 0.055 and random.randf() < clampf(0.42 + forest, 0.0, 0.96):
-				chunk.trees.append(Vector4(point.x, point.y, random.randf_range(0.25, 0.48) * scale, random.randf_range(2.0, MAX_CROWN_METERS) * scale))
+				var young := posmod(hash([seed_value, point]), 4) == 0
+				var trunk := random.randf_range(YOUNG_TRUNK_MIN_RADIUS if young else 0.25, YOUNG_TRUNK_MAX_RADIUS if young else MATURE_TRUNK_MAX_RADIUS)
+				# Use the same number of random draws per tree to keep the seeded placements stable.
+				var crown := random.randf_range(2.0, MAX_CROWN_METERS)
+				if young:
+					var size := inverse_lerp(YOUNG_TRUNK_MIN_RADIUS, YOUNG_TRUNK_MAX_RADIUS, trunk)
+					crown = lerpf(0.7, 1.9, size)
+				if not felled_trees.has(point):
+					chunk.trees.append(Vector4(point.x, point.y, trunk * scale, crown * scale))
 			elif random.randf() < (0.21 if forest > -0.15 else 0.045):
 				chunk.bushes.append(Vector4(point.x, point.y, random.randf_range(0.6, 1.35) * scale, random.randf()))
 	return chunk
+
+
+func nearest_tree(position: Vector2, reach: float) -> Vector4:
+	if town.grow(6.0 * scale).has_point(position):
+		return Vector4.ZERO
+	var search := reach + maxf(YOUNG_TRUNK_MAX_RADIUS, MATURE_TRUNK_MAX_RADIUS) * scale
+	var area := _chunk_area(Rect2(position, Vector2.ZERO).grow(search))
+	var nearest := Vector4.ZERO
+	for y in range(area.position.y, area.end.y):
+		for x in range(area.position.x, area.end.x):
+			for tree in _chunk(Vector2i(x, y)).trees:
+				var distance := position.distance_to(Vector2(tree.x, tree.y)) - tree.z
+				if distance < reach:
+					reach = distance
+					nearest = tree
+	return nearest
+
+
+func fell_tree(tree: Vector4) -> bool:
+	var position := Vector2(tree.x, tree.y)
+	# Rounded coordinates can land exactly on a chunk boundary.
+	var area := _chunk_area(Rect2(position, Vector2.ZERO).grow(0.1))
+	for y in range(area.position.y, area.end.y):
+		for x in range(area.position.x, area.end.x):
+			var chunk := _chunk(Vector2i(x, y))
+			var index := chunk.trees.find(tree)
+			if index >= 0:
+				felled_trees[position] = true
+				chunk.trees.remove_at(index)
+				return true
+	return false
+
+
+func save_felled_trees() -> PackedVector2Array:
+	return PackedVector2Array(felled_trees.keys())
+
+
+func restore_felled_trees(stored: Variant) -> void:
+	felled_trees.clear()
+	if stored is PackedVector2Array:
+		for point: Vector2 in stored:
+			if point.is_finite() and bounds.has_point(point):
+				felled_trees[point] = true
+	chunks.clear()
 
 
 func blocks(point: Vector2, radius: float) -> bool:
@@ -128,7 +185,7 @@ func blocks(point: Vector2, radius: float) -> bool:
 		return false
 	if _water(_meters(point)) == Water.DEEP:
 		return true
-	var reach := radius + 0.48 * scale
+	var reach := radius + maxf(YOUNG_TRUNK_MAX_RADIUS, MATURE_TRUNK_MAX_RADIUS) * scale
 	var area := _chunk_area(Rect2(point, Vector2.ZERO).grow(reach))
 	for y in range(area.position.y, area.end.y):
 		for x in range(area.position.x, area.end.x):
@@ -187,7 +244,7 @@ func _paint_ground(origin: Vector2) -> Texture2D:
 	return ImageTexture.create_from_image(image)
 
 
-func draw_plants(canvas: Node2D, visible: Rect2, player: Vector2, crowns: bool) -> void:
+func draw_plants(canvas: Node2D, visible: Rect2, player: Vector2, crowns: bool, shaking_tree := Vector4.ZERO, shake := Vector2.ZERO) -> void:
 	if crown_texture == null:
 		crown_texture = _paint_crown()
 	var area := _chunk_area(visible.grow(MAX_CROWN_METERS * scale))
@@ -197,6 +254,8 @@ func draw_plants(canvas: Node2D, visible: Rect2, player: Vector2, crowns: bool) 
 			for tree in chunk.trees:
 				var center := Vector2(tree.x, tree.y)
 				var rect := Rect2(center, Vector2.ZERO).grow(tree.w)
+				if tree == shaking_tree:
+					rect.position += shake
 				if not visible.intersects(rect):
 					continue
 				if crowns:

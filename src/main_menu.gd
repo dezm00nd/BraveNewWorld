@@ -26,6 +26,7 @@ const CONTROL_ROWS := [
 	["ЛКМ", "Удар монтировкой"],
 	["Пробел", "Толкнуть / ударить ногой"],
 	["E", "Взаимодействие"],
+	["V", "Перепрыгнуть забор или калитку"],
 	["F", "Уснуть или проснуться"],
 	["C", "Открыть окно персонажа"],
 	["I", "Открыть экипировку"],
@@ -35,10 +36,10 @@ const CONTROL_ROWS := [
 	["ПКМ", "Меню предмета, окна или обыск"],
 	["Колесо мыши", "Прокрутить список"],
 	["Esc", "Закрыть окно или открыть меню"],
-	["R / Enter в конце", "Начать вылазку заново"],
+	["R / Enter после смерти", "Создать нового персонажа"],
 ]
-const CONTROL_ROW_HEIGHT := 25
-const CONTROLS_TABLE := Rect2(127, 207, 462, 400)
+const CONTROL_ROW_HEIGHT := 24
+const CONTROLS_TABLE := Rect2(127, 207, 462, 408)
 
 var _home: Control
 var _settings: Control
@@ -67,6 +68,7 @@ func _ready() -> void:
 	_setup_controls()
 	_setup_confirmation()
 	_status = _label(self, "", Rect2(127, 661, 462, 36), 15, YELLOW)
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_switch_page(_home)
 
 
