@@ -4,7 +4,7 @@ const ProfileFile = preload("res://profile_file.gd")
 const Inventory = preload("res://inventory.gd")
 const Clothing = preload("res://clothing.gd")
 # Increase when changing the save format without backwards compatibility.
-const VERSION := 2
+const VERSION := 4
 const LEGACY_ZOMBIE_HEALTH := 2.0
 const SAVE_PATH := "user://run.cfg"
 
@@ -21,8 +21,15 @@ func exists() -> bool:
 
 func save_run(game) -> Error:
 	var openings: Array[Vector3i] = []
+	var curtains := PackedInt32Array()
 	for opening in game.openings:
+		if opening.curtained:
+			curtains.append(openings.size())
 		openings.append(Vector3i(opening.state, opening.strength, opening.max_strength()))
+	var lit_rooms := PackedInt32Array()
+	for i in range(game.room_lights.size()):
+		if game.room_lights[i].lit:
+			lit_rooms.append(i)
 	var containers := []
 	var freezers := []
 	for fixture in game.containers:
@@ -53,6 +60,7 @@ func save_run(game) -> Error:
 		"position": game.player_position, "facing": game.player_facing,
 		"health": game.player_health, "integrity": game.integrity, "stamina": game.stamina,
 		"weapon_product": game.held_product,
+		"flashlight_on": game.flashlight_on,
 		"health_recovery_minutes": game.health_recovery_minutes, "health_recovery_fraction": game.health_recovery_fraction,
 		"overload_damage_minutes": game.overload_damage_minutes, "overload_damage_fraction": game.overload_damage_fraction,
 		"hunger": game.hunger, "thirst": game.thirst, "exhausted": game.sprint_exhausted,
@@ -67,6 +75,7 @@ func save_run(game) -> Error:
 		"player": player, "pack": Inventory.encode_slots(game.inventory.pack),
 		"equipment": Inventory.encode_slots(game.inventory.equipment),
 		"openings": openings, "containers": containers, "zombies": zombies,
+		"curtains": curtains, "lit_rooms": lit_rooms,
 		"ground_items": ground_items,
 		"blood_stains": game.blood_stains,
 		"felled_trees": game.landscape.save_felled_trees(),
@@ -81,12 +90,14 @@ func save_run(game) -> Error:
 		"starting_footwear": true,
 		"corpse_gear_loot": true,
 		"sewing_supplies": true,
+		"battery_supplies": true,
 		"garage_handsaws": true,
 		"house_rooms": true,
 		"sewing_skill": game.sewing_skill.snapshot(),
 		"woodworking_skill": game.woodworking_skill.snapshot(),
 		"running_skill": game.running_skill.snapshot(),
 		"strength_skill": game.strength_skill.snapshot(),
+		"cooking_skill": game.cooking_skill.snapshot(),
 		"blunt_skill": Vector2i(game.blunt_skill.level, game.blunt_skill.points),
 		"edged_skill": Vector2i(game.edged_skill.level, game.edged_skill.points),
 		"character_lives": true,
@@ -168,7 +179,7 @@ func load_run(game) -> bool:
 		if rebuild:
 			game._setup_houses(old_seed, old_expanded, old_garages)
 			game._stock_drawer_loot()
-			game._stock_sewing_supplies()
+			game._stock_wardrobe_supplies()
 			game._update_obstacles()
 		return false
 	game.resting_at = null
@@ -176,6 +187,7 @@ func load_run(game) -> bool:
 	game.window_menu_target = null
 	game._stop_chopping()
 	game._stop_sawing()
+	game._close_cooking()
 	game.inventory.close()
 	game.unarmed_left = 0.0
 	game.shove_pending = false
@@ -187,14 +199,20 @@ func load_run(game) -> bool:
 		game.inventory.equip_starting_clothes(seed_value)
 	if not snapshot.has("starting_footwear"):
 		game.inventory.equip_starting_footwear()
+	var curtains: Variant = snapshot.get("curtains")
 	for i in range(openings.size()):
 		var opening = game.openings[i]
 		opening.state = openings[i].x
 		opening.strength = _opening_strength(opening, openings[i])
+		if opening.is_window:
+			game.set_window_curtain(opening, curtains is PackedInt32Array and curtains.has(i))
 		if opening.is_garage:
 			opening.garage_lift = 1.0 if opening.state == opening.State.OPEN else 0.0
 		if not snapshot.has("door_rules") and opening.interior and opening.can_break():
 			opening.state = game.Opening.State.OPEN
+	var lit_rooms: Variant = snapshot.get("lit_rooms")
+	for i in range(game.room_lights.size()):
+		game.room_lights[i].lit = lit_rooms is PackedInt32Array and lit_rooms.has(i)
 	for i in range(decoded.size()):
 		if not modern:
 			decoded[i].resize(game.containers[i].items.size())
@@ -210,13 +228,15 @@ func load_run(game) -> bool:
 	_restore_blood_stains(game, snapshot.get("blood_stains"))
 	game.landscape.restore_felled_trees(snapshot.get("felled_trees"))
 	if not snapshot.has("sewing_supplies"):
-		game._stock_sewing_supplies()
+		game._stock_wardrobe_supplies()
 	elif not has_rooms:
 		game._move_kitchen_sewing_supplies()
 	if not snapshot.has("edged_skill"):
 		game._stock_axes()
 	if not snapshot.has("garage_handsaws"):
 		game._stock_handsaws()
+	if not snapshot.has("battery_supplies"):
+		game._stock_batteries()
 	if not snapshot.has("equipment"):
 		game._stock_drawer_loot()
 		for zombie in game.zombies:
@@ -242,6 +262,7 @@ func load_run(game) -> bool:
 	game.woodworking_skill.restore(snapshot.get("woodworking_skill"))
 	game.running_skill.restore(snapshot.get("running_skill"))
 	game.strength_skill.restore(snapshot.get("strength_skill"))
+	game.cooking_skill.restore(snapshot.get("cooking_skill"))
 	var blunt: Variant = snapshot.get("blunt_skill")
 	if blunt is Vector2i:
 		game.blunt_skill.restore_progress(blunt.x, blunt.y)
@@ -304,6 +325,8 @@ func _restore_blood_stains(game, stored: Variant) -> void:
 func _restore_player(game, player: Dictionary, snapshot: Dictionary) -> void:
 	game.player_position = player.position
 	var facing: Variant = player.get("facing")
+	game.flashlight_on = player.get("flashlight_on") == true
+	game.flashlight_drain_fraction = 0.0
 	if facing is Vector2 and facing.is_finite() and not facing.is_zero_approx():
 		game.player_facing = facing.normalized()
 	game.player_health = roundi(_number(player, "health", game.MAX_HEALTH, 0, game.MAX_HEALTH))

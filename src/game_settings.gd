@@ -2,6 +2,7 @@ extends RefCounted
 
 const ProfileFile = preload("res://profile_file.gd")
 const SAVE_PATH := "user://settings.cfg"
+const LEGACY_SPAWN_SECONDS := 20
 
 const AUDIO_SETTINGS := ["volume", "player_steps", "zombie_steps", "hits", "music"]
 const RESOLUTIONS := {
@@ -51,8 +52,11 @@ static func defaults() -> Dictionary:
 
 
 func load_settings() -> void:
-	var stored: Variant = ProfileFile.read(_path, "game", "settings", defaults())
+	var current_defaults := defaults()
+	var stored: Variant = ProfileFile.read(_path, "game", "settings", current_defaults)
 	if stored is Dictionary:
+		if stored.get("spawn_seconds") == stored.get("default_spawn_seconds", LEGACY_SPAWN_SECONDS):
+			stored.spawn_seconds = current_defaults.spawn_seconds
 		set_values(stored)
 
 
@@ -71,4 +75,6 @@ func set_values(next: Dictionary) -> void:
 
 
 func save_settings() -> Error:
-	return ProfileFile.write(_path, "game", {"settings": values})
+	var stored := values.duplicate()
+	stored.default_spawn_seconds = defaults().spawn_seconds
+	return ProfileFile.write(_path, "game", {"settings": stored})

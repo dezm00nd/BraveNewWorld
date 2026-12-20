@@ -34,6 +34,7 @@ class MapChunk:
 var _landscape: Landscape
 var _houses: Array[Rect2]
 var _garages: Array[Rect2]
+var _shops: Array[Rect2]
 var _roads: Array[Rect2]
 var _bounds: Rect2
 var _cell_size: float
@@ -48,10 +49,11 @@ var _dragging := false
 var _font := ThemeDB.fallback_font
 
 
-func configure(terrain: Landscape, houses: Array[Rect2], garages: Array[Rect2], roads: Array[Rect2], pixels_per_meter: float) -> void:
+func configure(terrain: Landscape, houses: Array[Rect2], garages: Array[Rect2], shops: Array[Rect2], roads: Array[Rect2], pixels_per_meter: float) -> void:
 	_landscape = terrain
 	_houses = houses
 	_garages = garages
+	_shops = shops
 	_roads = roads
 	_bounds = terrain.bounds
 	_cell_size = CELL_METERS * pixels_per_meter
@@ -215,6 +217,9 @@ func _cell_color(point: Vector2) -> Color:
 		for garage in _garages:
 			if garage.has_point(point):
 				return Color("#8b8e87")
+		for shop in _shops:
+			if shop.has_point(point):
+				return Color("#b2a27c")
 		for road in _roads:
 			if road.has_point(point):
 				return Color("#5c6667")

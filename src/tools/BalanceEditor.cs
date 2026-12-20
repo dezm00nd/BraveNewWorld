@@ -235,8 +235,33 @@ namespace BraveNewWorldTools
             using (Sqlite balance = new Sqlite(balancePath, true))
             {
                 balance.AddMissingParameters(stockBalancePath, "zombie.*");
-                Parameter newCount = Read(stockBalancePath).Single(row => row.Key == "zombie.start_random");
-                balance.Execute("UPDATE parameters SET value = ? WHERE key = 'zombie.start_random' AND value = '8'", newCount.Original);
+                IntPtr versionQuery = balance.Prepare("PRAGMA main.user_version");
+                int version;
+                try
+                {
+                    if (sqlite3_step(versionQuery) != 100) throw new IOException(balance.Error());
+                    version = int.Parse(StringAt(sqlite3_column_text(versionQuery, 0)), CultureInfo.InvariantCulture);
+                }
+                finally { sqlite3_finalize(versionQuery); }
+                if (version < 2)
+                {
+                    balance.Execute("ATTACH DATABASE ? AS stock", stockBalancePath);
+                    balance.Execute("BEGIN IMMEDIATE");
+                    try
+                    {
+                        balance.Execute("UPDATE main.parameters SET value = (SELECT value FROM stock.parameters WHERE key = 'zombie.start_random') " +
+                            "WHERE key = 'zombie.start_random' AND value IN ('8', '52')");
+                        balance.Execute("UPDATE main.parameters SET value = (SELECT value FROM stock.parameters WHERE key = 'session.spawn_seconds') " +
+                            "WHERE key = 'session.spawn_seconds' AND value = '20'");
+                        balance.Execute("PRAGMA main.user_version = 2");
+                        balance.Execute("COMMIT");
+                    }
+                    catch
+                    {
+                        balance.Execute("ROLLBACK");
+                        throw;
+                    }
+                }
             }
             using (Sqlite world = new Sqlite(DataFiles.PathFor(directory, "world"), true))
                 world.Execute("DELETE FROM parameters WHERE key = 'map.initial_zombies'");
@@ -348,7 +373,8 @@ namespace BraveNewWorldTools
                     "OR key = 'survival.clothing_wear_per_hit' OR key = 'zombie.damage_spread' OR key GLOB 'zombie_hit.*' " +
                     "OR key GLOB 'sewing.*' OR key = 'zombie.player_reanimation_minutes' " +
                     "OR key GLOB 'storage.*' OR key = 'doors.garage_strength' OR key GLOB 'woodcutting.*' OR key GLOB 'fatigue.*' " +
-                    "OR key GLOB 'running.*' OR key GLOB 'strength.*' OR key GLOB 'overload.*' OR key GLOB 'weather.*' " +
+                    "OR key GLOB 'running.*' OR key GLOB 'strength.*' OR key GLOB 'overload.*' OR key GLOB 'weather.*' OR key GLOB 'cooking.*' " +
+                    "OR key GLOB 'lighting.*' " +
                     "OR key IN ('player.fence_vault_cost', 'player.vision_degrees')");
                 db.Execute("DELETE FROM main.parameters WHERE key IN ('player.run_speed', 'zombie.shelter_margin')");
             }
@@ -395,8 +421,16 @@ namespace BraveNewWorldTools
                     "WHERE key GLOB 'item.shirt.*' OR key GLOB 'item.jeans.*' " +
                     "OR key GLOB 'item.sneakers.*' OR key GLOB 'item.dress_shoes.*' " +
                     "OR key GLOB 'item.needle.*' OR key GLOB 'item.thread.*' OR key GLOB 'item.rags.*' OR key GLOB 'item.denim.*' " +
+                    "OR key GLOB 'item.flashlight.*' OR key GLOB 'item.sheet.*' OR key GLOB 'item.battery.*' " +
                     "OR key GLOB 'item.log.*' OR key GLOB 'item.branch.*' OR key GLOB 'item.long_branch.*' " +
-                    "OR key GLOB 'item.board.*' OR key GLOB 'item.handsaw.*'");
+                    "OR key GLOB 'item.board.*' OR key GLOB 'item.handsaw.*' " +
+                    "OR key GLOB 'item.potato.*' OR key GLOB 'item.cabbage.*' OR key GLOB 'item.carrot.*' " +
+                    "OR key GLOB 'item.tomato.*' OR key GLOB 'item.cucumber.*' OR key GLOB 'item.chicken.*' " +
+                    "OR key GLOB 'item.beef.*' OR key GLOB 'item.pork.*' OR key GLOB 'item.eggs.*' " +
+                    "OR key GLOB 'item.beer.*' OR key GLOB 'item.wine.*' " +
+                    "OR key GLOB 'item.bottle_opener.*' OR key GLOB 'item.corkscrew.*' OR key GLOB 'item.pot.*' " +
+                    "OR key GLOB 'item.pan.*' OR key GLOB 'item.knife.*' OR key GLOB 'item.spoon.*' OR key GLOB 'item.fork.*' " +
+                    "OR key GLOB 'item.pot_water.*' OR key GLOB 'item.boiled_*.*' OR key GLOB 'item.fried_*.*'");
                 db.Execute("UPDATE main.parameters SET value = (SELECT value FROM stock.parameters WHERE key = 'item.branch.name') " +
                     "WHERE key = 'item.branch.name' AND value = ?", DataFiles.Json.Serialize("Ветка"));
             }
@@ -768,7 +802,7 @@ namespace BraveNewWorldTools
                 string tooltip = parameter.Label;
                 if (field.Key == "loot_chance")
                     tooltip = parameter.Section == "Аксессуары"
-                        ? "Шанс получить эти часы после их выбора системой добычи. 0% отключает выпадение."
+                        ? "Шанс получить аксессуар после его выбора системой добычи. 0% отключает выпадение."
                         : parameter.Section == "Одежда" ? "Шанс получить выбранную пару обуви при обыске зомби."
                         : "Вероятность появления предмета в предназначенном для него контейнере.";
                 grid.Columns.Add(new DataGridViewTextBoxColumn {
@@ -800,6 +834,7 @@ namespace BraveNewWorldTools
                 case "grams": label = "Вес"; break;
                 case "food": label = "Голод"; break;
                 case "water": label = "Жажда"; break;
+                case "requires_knife": label = "Нужен нож"; break;
                 case "loot_min": label = "Стопка от"; break;
                 case "loot_max": label = "Стопка до"; break;
                 case "stomp_bonus": label = "Урон ногой"; break;

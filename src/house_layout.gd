@@ -51,10 +51,12 @@ static func generate(slot: Rect2, rng: RandomNumberGenerator) -> Dictionary:
 	var yard: Array[Rect2] = [Rect2(-65, rng.randf_range(35.0, 56.0), 35, 53), Rect2(130, MODEL_SIZE.y + 33.0, 81, 30)]
 	return {
 		"house": house, "kitchen": _world_rect(kitchen, house, mirrored),
+		"living": _world_rect(Rect2(WALL, WALL, split - WALL, MODEL_SIZE.y - WALL * 2.0), house, mirrored),
 		"walls": _world_rects(walls, house, mirrored), "doors": _world_rects(doors, house, mirrored),
 		"windows": _world_rects(windows, house, mirrored),
 		"yard": _world_rects(yard, house, mirrored), "storage": _world_rects(counter, house, mirrored),
 		"sink": _world_rect(sink, house, mirrored), "sofa": _world_rect(sofa, house, mirrored),
+		"stove": _world_rect(Rect2(kitchen.position.x, 62, 32, 46), house, mirrored),
 		"sofa_back_at_bottom": true,
 		"bed": _world_rect(bed, house, mirrored),
 		"rooms": service_rooms(house, split, mirrored),
@@ -141,6 +143,21 @@ static func property_access(lot: Rect2, house: Rect2, entries: Array[Rect2], gar
 	gaps.sort_custom(func(a: Rect2, b: Rect2) -> bool: return a.position.x < b.position.x)
 	_wall_line(fences, Vector2(lot.position.x, front_y), Vector2.RIGHT, lot.size.x, gaps, FENCE_WIDTH)
 	return {"fences": fences, "gates": gates, "paths": paths, "driveway": driveway}
+
+
+static func shop(origin: Vector2, size: Vector2) -> Dictionary:
+	var bounds := Rect2(origin, size)
+	var door := Rect2(origin + Vector2((size.x - 84.0) * 0.5, 0), Vector2(84, WALL))
+	var windows: Array[Rect2] = [
+		Rect2(origin + Vector2(38, 0), Vector2(82, WALL)),
+		Rect2(origin + Vector2(size.x - 120.0, 0), Vector2(82, WALL)),
+	]
+	var walls: Array[Rect2] = []
+	_wall_line(walls, origin, Vector2.RIGHT, size.x, [windows[0], door, windows[1]])
+	_wall_line(walls, Vector2(origin.x, bounds.end.y - WALL), Vector2.RIGHT, size.x, [])
+	_wall_line(walls, origin + Vector2(0, WALL), Vector2.DOWN, size.y - 2.0 * WALL, [])
+	_wall_line(walls, Vector2(bounds.end.x - WALL, origin.y + WALL), Vector2.DOWN, size.y - 2.0 * WALL, [])
+	return {"bounds": bounds, "door": door, "windows": windows, "walls": walls}
 
 
 static func _wall_line(walls: Array[Rect2], start: Vector2, direction: Vector2, length: float, gaps: Array, thickness := WALL) -> void:

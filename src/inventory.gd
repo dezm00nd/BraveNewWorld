@@ -7,12 +7,20 @@ enum Product {
 	SODA, SANDWICH, SAUSAGES, CHEESE, MILK, ANALOG_WATCH, DIGITAL_WATCH, CROWBAR,
 	SHIRT, JEANS, SNEAKERS, DRESS_SHOES, NEEDLE, THREAD, RAGS, DENIM, AXE, LOG, SMALL_BRANCH, LONG_BRANCH,
 	HANDSAW, BOARD,
+	POTATO, CABBAGE, CARROT, TOMATO, CUCUMBER, CHICKEN, BEEF, PORK, EGGS, BEER, WINE,
+	BOTTLE_OPENER, CORKSCREW, POT, PAN, KNIFE, SPOON, FORK,
+	POT_WATER, BOILED_POTATO, BOILED_EGG, FRIED_EGG, FRIED_CHICKEN, FRIED_BEEF, FRIED_PORK,
+	FLASHLIGHT, SHEET, BATTERY,
 }
 
 const ITEM_KEYS := [
 	"soda", "sandwich", "sausages", "cheese", "milk", "analog_watch", "digital_watch", "crowbar",
 	"shirt", "jeans", "sneakers", "dress_shoes", "needle", "thread", "rags", "denim", "axe", "log", "branch", "long_branch",
 	"handsaw", "board",
+	"potato", "cabbage", "carrot", "tomato", "cucumber", "chicken", "beef", "pork", "eggs", "beer", "wine",
+	"bottle_opener", "corkscrew", "pot", "pan", "knife", "spoon", "fork",
+	"pot_water", "boiled_potato", "boiled_egg", "fried_egg", "fried_chicken", "fried_beef", "fried_pork",
+	"flashlight", "sheet", "battery",
 ]
 const BODY_SLOT := 1
 const LEGS_SLOT := 2
@@ -24,6 +32,7 @@ const EQUIPMENT_LABELS := ["Голова", "Тело", "Ноги", "Руки", "
 const ACCESSORY_START := 6
 const STORAGE_SIZE := 4
 const FULL_SEWING_SUPPLY := 1000
+const FULL_FLASHLIGHT_CHARGE := 1000000
 const FRAME := Rect2(248, 148, 704, 494)
 const CLOSE_BUTTON := Rect2(902, 168, 30, 30)
 const CHARACTER_BUTTON := Rect2(1068, 742, 36, 36)
@@ -44,7 +53,7 @@ const FREEZER_TAB := Rect2(420, 560, 147, 34)
 enum Page { CLOSED, PACK, EQUIPMENT, CHARACTER }
 enum Side { NONE, STORAGE, PACK, EQUIPMENT }
 enum Drop { CANCELLED, MOVED, PARTIAL, TOO_HEAVY }
-enum ItemAction { USE, REPAIR, TEAR, DROP, SAW }
+enum ItemAction { USE, REPAIR, TEAR, DROP, SAW, OPEN_BOTTLE, REPLACE_BATTERY }
 
 class Stack:
 	var product: int
@@ -318,12 +327,17 @@ func open_item_menu(mouse: Vector2, viewport: Rect2, handsaw_ready := false) -> 
 		menu_stack = pack[pack_index]
 		menu_side = Side.PACK
 	else:
-		var storage_index := slot_at(Side.STORAGE, mouse)
-		if storage_index >= 0 and storage[storage_index] != null:
-			var product := storage[storage_index].product
-			if is_clothing(product) or (handsaw_ready and product == Product.LOG):
-				menu_stack = storage[storage_index]
-				menu_side = Side.STORAGE
+		var equipment_index := slot_at(Side.EQUIPMENT, mouse)
+		if equipment_index >= ACCESSORY_START and equipment[equipment_index] != null and equipment[equipment_index].product == Product.FLASHLIGHT:
+			menu_stack = equipment[equipment_index]
+			menu_side = Side.EQUIPMENT
+		else:
+			var storage_index := slot_at(Side.STORAGE, mouse)
+			if storage_index >= 0 and storage[storage_index] != null:
+				var product := storage[storage_index].product
+				if is_clothing(product) or (handsaw_ready and product == Product.LOG):
+					menu_stack = storage[storage_index]
+					menu_side = Side.STORAGE
 	if menu_stack == null:
 		return
 	var rows := menu_actions(handsaw_ready).size()
@@ -335,7 +349,11 @@ func open_item_menu(mouse: Vector2, viewport: Rect2, handsaw_ready := false) -> 
 func menu_actions(handsaw_ready := false) -> Array[int]:
 	var actions: Array[int] = []
 	var product := menu_stack.product
-	if is_hand_item(product) or is_food(product):
+	if product == Product.FLASHLIGHT:
+		actions.append(ItemAction.REPLACE_BATTERY)
+	elif is_sealed_bottle(menu_stack):
+		actions.append(ItemAction.OPEN_BOTTLE)
+	elif is_hand_item(product) or (is_food(product) and not needs_cooking(product)):
 		actions.append(ItemAction.USE)
 	elif product == Product.LOG and handsaw_ready:
 		actions.append(ItemAction.SAW)
@@ -357,6 +375,8 @@ func menu_action_label(action: int) -> String:
 		ItemAction.REPAIR: return "Починить"
 		ItemAction.TEAR: return "Распороть на ткань" if menu_stack.product == Product.JEANS else "Порвать на тряпки"
 		ItemAction.SAW: return "Распилить на доски"
+		ItemAction.OPEN_BOTTLE: return "Открыть бутылку"
+		ItemAction.REPLACE_BATTERY: return "Заменить батарейку"
 	return "Выбросить стопку" if menu_stack.quantity > 1 else "Выбросить"
 
 
@@ -486,6 +506,17 @@ func has_watch(digital_only := false) -> bool:
 	return false
 
 
+func equipped_flashlight() -> Stack:
+	var empty: Stack
+	for index in range(ACCESSORY_START, equipment.size()):
+		var stack := equipment[index]
+		if stack != null and stack.product == Product.FLASHLIGHT:
+			if stack.variant > 0:
+				return stack
+			empty = stack
+	return empty
+
+
 static func is_watch(product: int) -> bool:
 	return product == Product.ANALOG_WATCH or product == Product.DIGITAL_WATCH
 
@@ -503,11 +534,17 @@ static func _fits_slot(product: int, index: int) -> bool:
 		Product.SHIRT: return index == BODY_SLOT
 		Product.JEANS: return index == LEGS_SLOT
 		Product.SNEAKERS, Product.DRESS_SHOES: return index == FOOTWEAR_SLOT
-		_: return index >= ACCESSORY_START and is_watch(product)
+		_: return index >= ACCESSORY_START and (is_watch(product) or product == Product.FLASHLIGHT)
 
 
 static func display_name(stack: Stack) -> String:
 	var name: String = item(stack.product).name
+	if stack.product == Product.FLASHLIGHT:
+		return "%s · %d%%" % [name, ceili(100.0 * stack.variant / FULL_FLASHLIGHT_CHARGE)]
+	if is_meal(stack.product) and stack.variant != 0:
+		return "%s с %s" % [name, item(stack.variant).cooking_name]
+	if is_bottle(stack.product) and not is_sealed_bottle(stack):
+		return "%s · открыто" % name
 	if stack.product == Product.SHIRT:
 		return "%s · %s" % [name, Clothing.shirt_description(stack.variant)]
 	if stack.product == Product.JEANS:
@@ -531,7 +568,36 @@ static func is_hand_item(product: int) -> bool:
 
 
 static func is_food(product: int) -> bool:
-	return product >= 0 and product < Product.ANALOG_WATCH
+	return (product >= 0 and product < Product.ANALOG_WATCH) or (product >= Product.POTATO and product <= Product.WINE) or is_meal(product)
+
+
+static func is_meal(product: int) -> bool:
+	return product >= Product.BOILED_POTATO and product <= Product.FRIED_PORK
+
+
+static func is_addition(product: int) -> bool:
+	return product == Product.TOMATO or product == Product.CARROT or product == Product.CABBAGE
+
+
+static func food_effects(stack: Stack) -> Vector2i:
+	var recipe := item(stack.product)
+	var effects := Vector2i(recipe.food, recipe.water)
+	if is_meal(stack.product) and stack.variant != 0:
+		var addition := item(stack.variant)
+		effects += Vector2i(addition.food, addition.water)
+	return effects
+
+
+static func needs_cooking(product: int) -> bool:
+	return is_food(product) and bool(item(product).get("raw", false))
+
+
+static func is_bottle(product: int) -> bool:
+	return product == Product.BEER or product == Product.WINE
+
+
+static func is_sealed_bottle(stack: Stack) -> bool:
+	return is_bottle(stack.product) and stack.variant == 0
 
 
 static func is_sewing_supply(product: int) -> bool:
@@ -539,7 +605,7 @@ static func is_sewing_supply(product: int) -> bool:
 
 
 static func is_stackable(product: int) -> bool:
-	return is_food(product) or is_sewing_supply(product) or is_wood(product)
+	return is_food(product) or is_sewing_supply(product) or is_wood(product) or product in [Product.SHEET, Product.BATTERY]
 
 
 static func is_wood(product: int) -> bool:
@@ -553,7 +619,7 @@ static func has_sewing_charge(product: int) -> bool:
 static func _can_merge(destination: Stack, source: Stack) -> bool:
 	return (destination != null and is_stackable(source.product) and destination.product == source.product
 		and destination.sewing_charge == source.sewing_charge
-		and (not is_wood(source.product) or destination.variant == source.variant))
+		and (not (is_wood(source.product) or is_bottle(source.product) or is_meal(source.product)) or destination.variant == source.variant))
 
 
 static func garment_material(product: int) -> int:
@@ -664,6 +730,12 @@ func take_one_from_pack(index: int) -> void:
 		scroll_pack(0)
 
 
+func open_pack_bottle(index: int) -> void:
+	var bottle := pack[index]
+	take_one_from_pack(index)
+	_add_pack_units(Stack.new(bottle.product, 1, 1), 1)
+
+
 func has_log(log: Stack, side: int) -> bool:
 	return log != null and log.product == Product.LOG and log.quantity > 0 and side in [Side.PACK, Side.STORAGE] and _items(side).has(log)
 
@@ -722,7 +794,12 @@ func weight() -> int:
 
 static func unit_weight(stack: Stack) -> int:
 	# Timber carries its actual grams per piece in the variant field.
-	return stack.variant if is_wood(stack.product) else int(item(stack.product).grams)
+	if is_wood(stack.product):
+		return stack.variant
+	var grams := int(item(stack.product).grams)
+	if is_meal(stack.product) and stack.variant != 0:
+		grams += int(item(stack.variant).grams)
+	return grams
 
 
 static func stack_weight(stack: Stack) -> int:
@@ -738,7 +815,7 @@ static func encode_slots(items: Array[Stack]) -> Array:
 			encoded.append(Vector4i(stack.product, stack.quantity, stack.variant, stack.durability))
 		elif has_sewing_charge(stack.product):
 			encoded.append(Vector3i(stack.product, stack.quantity, stack.sewing_charge))
-		elif is_wood(stack.product) or (is_weapon(stack.product) and stack.variant > 0):
+		elif stack.product == Product.FLASHLIGHT or is_wood(stack.product) or ((is_weapon(stack.product) or is_bottle(stack.product) or is_meal(stack.product)) and stack.variant > 0):
 			encoded.append(Vector3i(stack.product, stack.quantity, stack.variant))
 		else:
 			encoded.append(Vector2i(stack.product, stack.quantity))
@@ -759,10 +836,13 @@ static func decode_slots(encoded: Variant, size: int, weight_limit := 0) -> Arra
 			var styled := is_clothing(entry.x)
 			var charged := has_sewing_charge(entry.x)
 			var worn_weapon: bool = is_weapon(entry.x) and entry is Vector3i
+			var open_bottle: bool = is_bottle(entry.x) and entry is Vector3i and entry.z == 1
+			var mixed_meal: bool = is_meal(entry.x) and entry is Vector3i and is_addition(entry.z)
 			var timber := is_wood(entry.x)
+			var flashlight: bool = entry.x == Product.FLASHLIGHT
 			if (styled and entry is Vector2i) or (not styled and entry is Vector4i) or (timber and not entry is Vector3i):
 				return []
-			if entry is Vector3i and not (styled or charged or worn_weapon or timber):
+			if entry is Vector3i and not (styled or charged or worn_weapon or timber or open_bottle or mixed_meal or flashlight):
 				return []
 			var style: int = entry.z if styled else 0
 			var limit := Clothing.SHIRT_VARIANTS if entry.x == Product.SHIRT else Clothing.DENIM_VARIANTS
@@ -774,6 +854,12 @@ static func decode_slots(encoded: Variant, size: int, weight_limit := 0) -> Arra
 				if entry.z <= 0:
 					return []
 				style = entry.z
+			if open_bottle or mixed_meal:
+				style = entry.z
+			if flashlight:
+				style = entry.z if entry is Vector3i else FULL_FLASHLIGHT_CHARGE
+				if style < 0 or style > FULL_FLASHLIGHT_CHARGE:
+					return []
 			var stack := Stack.new(entry.x, entry.y, style, durability, charge)
 			grams += stack_weight(stack)
 			items.append(stack)

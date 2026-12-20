@@ -1,4 +1,5 @@
 extends RefCounted
+const Cooking = preload("res://cooking.gd")
 
 const Inventory = preload("res://inventory.gd")
 const Clothing = preload("res://clothing.gd")
@@ -19,16 +20,14 @@ const FRIDGE = preload("res://artwork/refrigerator.png")
 const SINK = preload("res://artwork/sink.png")
 const CROWBAR = preload("res://artwork/crowbar.png")
 const BLOOD_STAIN_ATLAS = preload("res://artwork/blood_stains.png")
-const ITEM_ICONS := [
-	preload("res://artwork/soda.png"),
-	preload("res://artwork/sandwich.png"),
-	preload("res://artwork/sausages.png"),
-	preload("res://artwork/cheese.png"),
-	preload("res://artwork/milk.png"),
-	preload("res://artwork/analog_watch.png"),
-	preload("res://artwork/digital_watch.png"),
-	CROWBAR,
-]
+const FOOD_ICONS = preload("res://artwork/food_icon_atlas.png")
+const FOOD_ICON_TILE := 96
+const FOOD_ICON_COLUMNS := 5
+const ITEM_ICONS := {
+	Inventory.Product.ANALOG_WATCH: preload("res://artwork/analog_watch.png"),
+	Inventory.Product.DIGITAL_WATCH: preload("res://artwork/digital_watch.png"),
+	Inventory.Product.CROWBAR: CROWBAR,
+}
 
 const INK := Color("#0e1415")
 const PANEL := Color("#171f20")
@@ -87,7 +86,11 @@ func render_interface(game, layer: Node2D) -> void:
 		return
 	var inventory = game.inventory
 	var mouse: Vector2 = game.get_local_mouse_position()
-	if game.saw_target != null:
+	if game.cook_duration > 0.0:
+		_action_progress("Готовка на плите", game.cook_left, game.cook_duration)
+	elif game.cook_stove != null:
+		_cooking_menu(game, mouse)
+	elif game.saw_target != null:
 		_action_progress("Распил бревна", game.saw_left, game.saw_duration)
 	elif inventory.visible:
 		_box(game.VIEW_AREA, Color(INK, 0.53))
@@ -107,15 +110,37 @@ func render_interface(game, layer: Node2D) -> void:
 		if not context.is_empty():
 			_world_tip(context)
 	_hud(game, mouse)
+	if not game.skill_level_notices.is_empty():
+		_skill_level_notices(game)
 	if inventory.menu_stack != null:
 		_item_menu(inventory, mouse, game.held_product == Inventory.Product.HANDSAW)
 	if game.window_menu_target != null:
 		var rect: Rect2 = game.window_menu_rect
-		var hovered := rect.has_point(mouse)
 		_box(Rect2(rect.position + Vector2(2, 3), rect.size), Color(INK, 0.72))
-		_box(rect, Color("#344b44") if hovered else PANEL)
+		var actions: PackedStringArray = game.window_actions(game.window_menu_target)
+		for i in range(actions.size()):
+			var row := Rect2(rect.position + Vector2(0, i * game.WINDOW_MENU_SIZE.y), game.WINDOW_MENU_SIZE)
+			_box(row, Color("#344b44") if row.has_point(mouse) else PANEL)
+			_text(row.position + Vector2(12, 24), actions[i], 16, PAPER)
 		_outline(rect, FRAME)
-		_text(rect.position + Vector2(12, 24), game.window_action(game.window_menu_target), 16, PAPER)
+
+
+func _skill_level_notices(game) -> void:
+	var area: Rect2 = game.VIEW_AREA
+	var position: Vector2 = game._vision_origin() - game.camera_origin + area.position
+	var bottom := maxf(position.y - 28.0, area.position.y + game.skill_level_notices.size() * 29.0 + 5.0)
+	for i in range(game.skill_level_notices.size() - 1, -1, -1):
+		var entry: Dictionary = game.skill_level_notices[i]
+		var message: String = entry.message
+		var alpha := minf(1.0, float(entry.seconds_left) / 0.4)
+		var width := _text_width(message, 15) + 24.0
+		var left := clampf(position.x - width * 0.5, area.position.x + 6.0, area.end.x - width - 6.0)
+		var rect := Rect2(left, bottom - 25.0, width, 25.0)
+		_box(Rect2(rect.position + Vector2(1, 2), rect.size), Color(INK, 0.65 * alpha))
+		_box(rect, Color(PANEL, 0.95 * alpha))
+		_outline(rect, Color(GREEN, 0.72 * alpha))
+		_centered(rect.get_center() + Vector2(0, 5), message, 15, Color(PAPER, alpha))
+		bottom -= 29.0
 
 
 func _hud(game, mouse: Vector2) -> void:
@@ -274,6 +299,12 @@ func render_world(game, layer: Node2D) -> void:
 		if visible.intersects(garage):
 			_box(garage.grow(3), Color("#494f4d"))
 			_surface(TILES, garage, Color("#9b9c91"))
+	for i in range(game.shop_bounds.size()):
+		var shop: Rect2 = game.shop_bounds[i]
+		if visible.intersects(shop.grow(42)):
+			_box(shop.grow(3), Color("#4a4c45"))
+			_surface(TILES, shop, Color("#aaa99a") if i == 0 else Color("#8f9188"))
+			_shop_emblem(Vector2(shop.get_center().x, shop.position.y - 21), i == 0)
 
 	_draw_blood_stains(game.blood_stains, visible.grow(4))
 	for ground in game.ground_items:
@@ -299,6 +330,9 @@ func render_world(game, layer: Node2D) -> void:
 	for source in game.water_sources:
 		if visible.intersects(source.rect):
 			_water_fixture(source.rect, source.kind, source == game.nearby, game)
+	for stove in game.stoves:
+		if visible.intersects(stove.rect):
+			_stove(stove.rect, stove == game.nearby, stove == game.cook_stove and game.cook_duration > 0.0)
 	for wall in game.walls:
 		if visible.intersects(wall):
 			_wall(wall)
@@ -312,6 +346,9 @@ func render_world(game, layer: Node2D) -> void:
 			_window(opening, opening == game.nearby or opening == game.window_menu_target)
 		else:
 			_door(opening)
+	for room in game.room_lights:
+		if visible.intersects(room.rect):
+			_light_switch(room.rect, room.lit, room == game.nearby)
 	var body_view := visible.grow(32.0)
 	for zombie in game.zombies:
 		if zombie.health > 0 and zombie.prone_left <= 0.0 and zombie.fall_left <= 0.0 and zombie.rise_left <= 0.0:
@@ -428,7 +465,7 @@ func _block_ground(game, visible: Rect2) -> void:
 			_surface(ASPHALT, road, Color("#b5bbb9"))
 			_box(Rect2(road.position, Vector2(4, road.size.y)), Color("#6b726a"))
 			_box(Rect2(road.end.x - 4, road.position.y, 4, road.size.y), Color("#6b726a"))
-			for y in range(146, int(bounds.end.y) - 24, 52):
+			for y in range(146, int(road.end.y) - 24, 52):
 				if y >= visible.position.y - 24 and y < visible.end.y:
 					_box(Rect2(road.get_center().x, y, 2, 21), Color("#7a7969"))
 	if visible.position.x < 230:
@@ -590,7 +627,21 @@ func _window(opening, highlighted: bool) -> void:
 		_box(Rect2(-1, -5, 2, 10), trim)
 		if opening.state == opening.State.JAMMED:
 			_box(Rect2(-3, -2, 6, 4), RED)
+	if opening.curtained:
+		_box(Rect2(-half + 4, -6, half * 2 - 8, 12), Color("#c7b998"))
+		for fold in range(ceili((half * 2.0 - 11.0) / 6.0)):
+			var x := -half + 5.0 + fold * 6.0
+			_line(Vector2(x, -5), Vector2(x + 1, 5), Color("#9d9075"), 1.3)
 	canvas.draw_set_transform(Vector2.ZERO)
+
+
+func _light_switch(rect: Rect2, lit: bool, highlighted: bool) -> void:
+	_box(rect, Color("#323630"))
+	_box(rect.grow(-1), Color("#bdb6a1"))
+	var lever := Rect2(rect.get_center() + Vector2(-2, -3 if lit else 0), Vector2(4, 3))
+	_box(lever, Color("#f5d899") if lit else Color("#686c62"))
+	if highlighted:
+		_outline(rect.grow(1), GREEN)
 
 
 func _crack_count(opening) -> int:
@@ -598,9 +649,43 @@ func _crack_count(opening) -> int:
 	return clampi(ceili((1.0 - remaining) * 3.0), 0, 3)
 
 
+func _shop_emblem(point: Vector2, grocery: bool) -> void:
+	var bronze := Color("#b09b76")
+	var ivory := Color("#e0d3b3")
+	canvas.draw_circle(point + Vector2(0, 1.5), 19, Color("#393b34"), true, -1, true)
+	canvas.draw_circle(point, 18, bronze, true, -1, true)
+	canvas.draw_circle(point, 16, Color("#374e40") if grocery else Color("#54473d"), true, -1, true)
+	canvas.draw_arc(point, 15.4, 0.0, TAU, 36, Color(bronze, 0.62), 0.8, true)
+	canvas.draw_set_transform(point)
+	if grocery:
+		canvas.draw_arc(Vector2(0, -1), 6.0, PI, TAU, 16, ivory, 1.5, true)
+		canvas.draw_circle(Vector2(-4, -3), 3.1, Color("#c98563"), true, -1, true)
+		canvas.draw_colored_polygon(PackedVector2Array([
+			Vector2(0, -1), Vector2(3, -7), Vector2(8, -9), Vector2(7, -4), Vector2(3, -1),
+		]), Color("#a6b88b"))
+		canvas.draw_colored_polygon(PackedVector2Array([
+			Vector2(-10, 0), Vector2(10, 0), Vector2(7, 8), Vector2(-7, 8),
+		]), ivory)
+		_line(Vector2(-10, 0), Vector2(10, 0), ivory, 2.2)
+		for x in [-4, 0, 4]:
+			_line(Vector2(x, 2), Vector2(x, 6), Color("#7b836c"), 1.1)
+	else:
+		_line(Vector2(-7, 8), Vector2(7, -7), ivory, 2.7)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(3, -9), Vector2(3, -5), Vector2(6, -2), Vector2(10, -2), Vector2(12, -5),
+		]), ivory, 2.0, true)
+		_line(Vector2(7, 8), Vector2(-7, -6), bronze, 2.7)
+		canvas.draw_colored_polygon(PackedVector2Array([
+			Vector2(-12, -5), Vector2(-5, -12), Vector2(0, -8), Vector2(-8, -1),
+		]), ivory)
+	canvas.draw_set_transform(Vector2.ZERO)
+
+
 func _storage_fixture(fixture, highlighted: bool) -> void:
 	var rect: Rect2 = fixture.rect
-	if fixture.title == "Холодильник":
+	if fixture.house_index == -1:
+		_shop_display(fixture, rect)
+	elif fixture.title == "Холодильник":
 		_fridge_top(rect)
 	elif fixture.is_wardrobe():
 		_drop_shadow(rect, 0.5)
@@ -615,6 +700,85 @@ func _storage_fixture(fixture, highlighted: bool) -> void:
 		_outline(rect, Color("#444847"), 2)
 	else:
 		_cabinet_top(rect)
+	if highlighted:
+		_outline(rect.grow(3), GREEN, 2)
+
+
+func _shop_display(fixture, rect: Rect2) -> void:
+	var chilled: bool = fixture.title.begins_with("Холодильник")
+	var produce: bool = fixture.title == "Овощной прилавок"
+	var inside := rect.grow(-4)
+	_drop_shadow(rect, 0.51)
+	if chilled:
+		_box(rect, Color("#424d4c"))
+		_box(rect.grow(-1), Color("#adb8b4"))
+		inside.size.y -= 3
+		_box(inside, Color("#465b5d"))
+		for y in range(5, int(inside.size.y), 4):
+			_line(inside.position + Vector2(1, y), Vector2(inside.end.x - 1, inside.position.y + y), Color("#597073"))
+	else:
+		var wood := Color("#946f4c") if produce else Color("#77776b")
+		_box(rect, Color("#463b2d") if produce else Color("#43473f"))
+		_surface(BOARDS, rect.grow(-1), wood)
+		_surface(BOARDS, inside, wood.darkened(0.44))
+		_outline(inside.grow(1), wood.darkened(0.58))
+		for y in range(6, int(inside.size.y), 6):
+			_line(inside.position + Vector2(0, y), Vector2(inside.end.x, inside.position.y + y), wood.darkened(0.54))
+		for x in [2, rect.size.x - 2]:
+			for y in [2, rect.size.y - 2]:
+				canvas.draw_circle(rect.position + Vector2(x, y), 0.9, Color("#bcb49f"), true, -1, true)
+
+	var sections: int = fixture.items.size()
+	if fixture.items.back() == null:
+		sections -= 1
+	var section_width := inside.size.x / float(sections)
+	for i in range(1, sections):
+		var divider := inside.position + Vector2(i * section_width, 0)
+		_line(divider, divider + Vector2(0, inside.size.y), Color("#a4b3b0") if chilled else Color("#867056") if produce else Color("#898a7c"), 2)
+	for i in range(sections):
+		var stack: Inventory.Stack = fixture.items[i]
+		if stack == null:
+			continue
+		var center := inside.position + Vector2((i + 0.5) * section_width, inside.size.y * 0.5)
+		if stack.quantity > 1:
+			_display_item(stack, center + Vector2(3, -5), 0.61, 0.14)
+		if stack.quantity > 2:
+			_display_item(stack, center + Vector2(-4, -4), 0.61, -0.19)
+		_display_item(stack, center + Vector2(0, 4 if stack.quantity > 1 else 0), 0.69, 0.0)
+
+	if chilled:
+		_box(inside, Color("#b9dfdf33"))
+		_outline(inside, Color("#b6c9c6"))
+		_line(inside.position + Vector2(2, 2), Vector2(inside.end.x - 2, inside.position.y + 2), Color("#dcece6a0"), 1.3)
+		for i in range(sections):
+			var x := inside.position.x + (i + 0.5) * section_width
+			canvas.draw_colored_polygon(PackedVector2Array([
+				Vector2(x + 4, inside.position.y + 3), Vector2(x + 8, inside.position.y + 3),
+				Vector2(x - 1, inside.end.y - 5), Vector2(x - 4, inside.end.y - 5),
+			]), Color("#e3faf22c"))
+		var vent := Rect2(inside.position.x + 1, inside.end.y + 2, inside.size.x - 2, 3)
+		_box(vent, Color("#465352"))
+		for x in range(3, int(vent.size.x), 4):
+			_line(vent.position + Vector2(x, 0), vent.position + Vector2(x, 2), Color("#7d8b88"))
+
+
+func _display_item(stack: Inventory.Stack, point: Vector2, scale_factor: float, angle: float) -> void:
+	canvas.draw_set_transform(point, angle, Vector2.ONE * scale_factor)
+	_item_icon(stack, Vector2.ZERO)
+	canvas.draw_set_transform(Vector2.ZERO)
+
+
+func _stove(rect: Rect2, highlighted: bool, heating: bool) -> void:
+	_drop_shadow(rect, 0.42)
+	_box(rect, Color("#a7aaa3"))
+	_box(rect.grow(-2.0), Color("#484a46"))
+	for x in [0.28, 0.72]:
+		for y in [0.28, 0.66]:
+			var point := rect.position + rect.size * Vector2(x, y)
+			var radius := rect.size.x * 0.15
+			canvas.draw_circle(point, radius, Color("#242724"))
+			canvas.draw_circle(point, radius - 1.0, Color("#b45f42") if heating and x < 0.5 and y < 0.5 else Color("#666b66"), false, 1.3, true)
+	_line(rect.position + Vector2(3, rect.size.y - 3), rect.end - Vector2(3, 3), Color("#c0c1b7"), 1.9)
 	if highlighted:
 		_outline(rect.grow(3), GREEN, 2)
 
@@ -950,6 +1114,35 @@ func _impact(game) -> void:
 		_line(start, start + ray * (3.0 + 2.0 * fade), Color(PAPER, fade * 0.72), 1.2)
 
 
+func _cooking_menu(game, mouse: Vector2) -> void:
+	var panel := Cooking.PANEL
+	_box(game.VIEW_AREA, Color(INK, 0.48))
+	_box(panel, PANEL)
+	_outline(panel, FRAME)
+	_box(Rect2(panel.position, Vector2(panel.size.x, 3)), GREEN)
+	_text(Vector2(307, 205), "Готовка на плите", 27, PAPER)
+	_button(Cooking.CLOSE, "×", Cooking.CLOSE.has_point(mouse), false)
+	_text(Vector2(309, 234), "Для варки наполните кастрюлю у кухонной раковины на R.", 15, MUTED)
+	var selected: int = game.cook_recipe
+	var addition: int = Cooking.ADDITIONS[game.cook_addition]
+	for i in range(Cooking.RECIPES.size()):
+		var row := Cooking.recipe_rect(i)
+		var extra := addition if i == selected else 0
+		var missing := Cooking.missing(game.inventory, i, extra)
+		_box(row, Color("#35554b") if i == selected else Color("#263931") if row.has_point(mouse) else INK)
+		_text(row.position + Vector2(10, 24), Cooking.label(i, extra), 16, PAPER)
+		var duration := ("%.1f с" % game.cooking_seconds(i, extra)).replace(".", ",").replace(",0 с", " с")
+		var info := duration if missing.is_empty() else "Нужно · %s" % missing
+		_right(row.position + Vector2(row.size.x - 12, 24), info, 15, MUTED if missing.is_empty() else YELLOW)
+	var frying: bool = Cooking.RECIPES[selected][1] == Inventory.Product.PAN
+	if frying:
+		var choice: String = Inventory.item(addition).name if addition != 0 else "без добавки"
+		_button(Cooking.ADDITION, "Добавка · %s  ↻" % choice, Cooking.ADDITION.has_point(mouse), false)
+	var missing := Cooking.missing(game.inventory, selected, addition)
+	var ready := missing.is_empty()
+	_button(Cooking.START, "Начать готовку" if ready else "Нужно · %s" % missing, ready and Cooking.START.has_point(mouse), ready)
+
+
 func _action_progress(label: String, seconds_left: float, duration: float) -> void:
 	var rect := Rect2(426, 656, 348, 64)
 	_box(rect, PANEL)
@@ -983,20 +1176,25 @@ func _character(game, mouse: Vector2) -> void:
 	var health: float = float(game.player_health) / game.MAX_HEALTH
 	var stamina: float = game.stamina / game.MAX_STAMINA
 	_character_stat("Здоровье", "%d / %d" % [game.player_health, game.MAX_HEALTH], health, 249, GREEN if health > 0.32 else RED)
-	_character_stat("Голод", "%d%%" % floori(game.hunger), game.hunger * 0.01, 294, YELLOW if game.hunger < 90.0 else RED)
-	_character_stat("Жажда", "%d%%" % floori(game.thirst), game.thirst * 0.01, 339, Color("#81bec9") if game.thirst < 90.0 else RED)
-	_character_stat("Выносливость", "%d / %d" % [floori(game.stamina), game.MAX_STAMINA], stamina, 384, Color("#b6cc86"))
-	_character_stat("Усталость", "%d%%" % floori(game.fatigue), game.fatigue * 0.01, 429, ORANGE if game.fatigue_level() == 2 else YELLOW)
+	_character_stat("Голод", "%d%%" % floori(game.hunger), game.hunger * 0.01, 287, YELLOW if game.hunger < 90.0 else RED)
+	_character_stat("Жажда", "%d%%" % floori(game.thirst), game.thirst * 0.01, 325, Color("#81bec9") if game.thirst < 90.0 else RED)
+	_character_stat("Выносливость", "%d / %d" % [floori(game.stamina), game.MAX_STAMINA], stamina, 363, Color("#b6cc86"))
+	_character_stat("Усталость", "%d%%" % floori(game.fatigue), game.fatigue * 0.01, 401, ORANGE if game.fatigue_level() == 2 else YELLOW)
 	var running = game.running_skill
 	var run_xp: float = running.experience()
-	_character_skill("Бег", running.level, run_xp, running.next_goal(), ("%.2f" % run_xp).replace(".", ","), 479, 268)
+	_character_skill("Бег", running.level, run_xp, running.next_goal(), ("%.2f" % run_xp).replace(".", ","), 447, 268)
 	var movement_speed := ("%.2f" % running.speed_multiplier()).replace(".", ",")
-	_right(Vector2(566, 479), "Скорость ×%s" % movement_speed, 15, MUTED)
+	_right(Vector2(566, 447), "Скорость ×%s" % movement_speed, 15, MUTED)
 	var strength = game.strength_skill
 	var strength_xp: float = strength.experience()
-	_character_skill("Сила", strength.level, strength_xp, strength.next_goal(), ("%.2f" % strength_xp).replace(".", ","), 560, 268)
+	_character_skill("Сила", strength.level, strength_xp, strength.next_goal(), ("%.2f" % strength_xp).replace(".", ","), 515, 268)
 	var reduction := roundi((1.0 - strength.overload_penalty_multiplier()) * 100.0)
-	_text(Vector2(268, 631), "При перегрузе: расход, усталость и урон −%d%%" % reduction, 14, MUTED)
+	_right(Vector2(566, 515), "Штраф перегруза −%d%%" % reduction, 15, MUTED)
+	var cooking = game.cooking_skill
+	var cooking_xp: float = cooking.experience()
+	_character_skill("Кулинария", cooking.level, cooking_xp, cooking.next_goal(), ("%.2f" % cooking_xp).replace(".", ","), 583, 268)
+	var cooking_speed := ("%.2f" % cooking.speed_multiplier()).replace(".", ",")
+	_right(Vector2(566, 583), "Скорость готовки ×%s" % cooking_speed, 15, MUTED)
 	_line(Vector2(609, 230), Vector2(609, 618), FRAME)
 	var blunt = game.blunt_skill
 	_character_skill("Обращение с дробящим оружием", blunt.level, blunt.points, blunt.next_goal(), str(blunt.points), 255)
@@ -1086,8 +1284,16 @@ func _inventory_scrollbar(rect: Rect2, count: int, offset: int) -> void:
 func _item_details(stack, left: float, width: float) -> void:
 	var item := Inventory.item(stack.product)
 	if Inventory.is_food(stack.product):
-		_text(Vector2(left, 576), "Голод −%d%%   ·   Жажда −%d%%" % [item.food, item.water], 14, GREEN)
-		_text(Vector2(left, 603), "ПКМ   Меню предмета", 14, MUTED)
+		if Inventory.needs_cooking(stack.product):
+			_text(Vector2(left, 576), "Сырой продукт · требуется приготовление", 14, MUTED)
+		else:
+			var effects := Inventory.food_effects(stack)
+			_text(Vector2(left, 576), "Голод −%d%%   ·   Жажда −%d%%" % [effects.x, effects.y], 14, GREEN)
+		if Inventory.is_sealed_bottle(stack):
+			var tool := "открывашка" if stack.product == Inventory.Product.BEER else "штопор"
+			_text(Vector2(left, 603), "Для открытия нужен инструмент · %s" % tool, 14, MUTED)
+		elif not Inventory.needs_cooking(stack.product):
+			_text(Vector2(left, 603), "ПКМ   Меню предмета", 14, MUTED)
 	elif Inventory.is_weapon(stack.product):
 		var maximum := int(item.durability)
 		var condition := roundi(mini(stack.variant, maximum) * 10000.0 / maximum) if stack.variant > 0 else 10000
@@ -1268,6 +1474,34 @@ func _handsaw(point: Vector2, scale_factor: float) -> void:
 
 
 func _item_icon(stack: Inventory.Stack, point: Vector2) -> void:
+	const P := Inventory.Product
+	if stack.product == P.FLASHLIGHT:
+		_box(Rect2(point + Vector2(-12, -4), Vector2(21, 8)), Color("#67776c"))
+		_box(Rect2(point + Vector2(3, -6), Vector2(9, 12)), Color("#394741"))
+		_line(point + Vector2(11, -5), point + Vector2(11, 5), Color("#d3bd8c"), 2)
+		return
+	if stack.product == P.SHEET:
+		_box(Rect2(point - Vector2(12, 8), Vector2(24, 16)), Color("#a69a82"))
+		_box(Rect2(point - Vector2(12, 9), Vector2(24, 14)), Color("#d8ccb0"))
+		_line(point + Vector2(-11, 2), point + Vector2(10, 2), Color("#b1a48a"))
+		return
+	if stack.product == P.BATTERY:
+		_box(Rect2(point + Vector2(-10, -5), Vector2(20, 10)), Color("#343d38"))
+		_box(Rect2(point + Vector2(-10, -5), Vector2(7, 10)), Color("#ae7544"))
+		_box(Rect2(point + Vector2(-12, -2), Vector2(2, 4)), Color("#b6bcb6"))
+		_line(point + Vector2(-9, -4), point + Vector2(9, -4), Color("#c3b197"))
+		return
+	var food_index := _food_icon_index(stack.product)
+	if food_index >= 0:
+		_draw_food_icon(food_index, point, 34.0)
+		if stack.product >= P.BOILED_POTATO and stack.variant != 0:
+			var ingredient_index := _food_icon_index(stack.variant)
+			if ingredient_index >= 0:
+				_draw_food_icon(ingredient_index, point + Vector2(9, 8), 13.0)
+		return
+	if stack.product >= Inventory.Product.POTATO:
+		_utensil_icon(stack, point)
+		return
 	if stack.product == Inventory.Product.HANDSAW:
 		_handsaw(point, 0.81)
 		return
@@ -1329,7 +1563,9 @@ func _item_icon(stack: Inventory.Stack, point: Vector2) -> void:
 					point + Vector2(11, 6), point + Vector2(-7, 8), point + Vector2(-5, 2),
 				]), cloth)
 		return
-	var sprite: Texture2D = ITEM_ICONS[stack.product]
+	var sprite: Texture2D = ITEM_ICONS.get(stack.product)
+	if sprite == null:
+		return
 	var size := sprite.get_size()
 	size *= minf(37.0 / size.x, 27.0 / size.y)
 	canvas.draw_texture_rect(sprite, Rect2(point - size * 0.5, size), false)
@@ -1342,6 +1578,49 @@ func _fit_name(item_name: String, font_size: int, width: float) -> String:
 	while length > 0 and _text_width(item_name.left(length) + "…", font_size) > width:
 		length -= 1
 	return item_name.left(length) + "…"
+
+
+func _food_icon_index(product: int) -> int:
+	const P := Inventory.Product
+	if product >= P.SODA and product <= P.MILK:
+		return product - P.SODA
+	if product >= P.POTATO and product <= P.WINE:
+		return 5 + product - P.POTATO
+	if product >= P.BOILED_POTATO and product <= P.FRIED_PORK:
+		return 16 + product - P.BOILED_POTATO
+	return -1
+
+
+func _draw_food_icon(index: int, point: Vector2, size: float) -> void:
+	var cell := Vector2(index % FOOD_ICON_COLUMNS, floori(float(index) / FOOD_ICON_COLUMNS))
+	var region := Rect2(cell * FOOD_ICON_TILE, Vector2.ONE * FOOD_ICON_TILE)
+	canvas.draw_texture_rect_region(FOOD_ICONS, Rect2(point - Vector2.ONE * size * 0.5, Vector2.ONE * size), region)
+
+
+func _utensil_icon(stack: Inventory.Stack, point: Vector2) -> void:
+	const P := Inventory.Product
+	var product := stack.product
+	match product:
+		P.POT, P.PAN, P.POT_WATER:
+			canvas.draw_circle(point, 8.0, Color("#686d6d"), true, -1.0, true)
+			canvas.draw_circle(point, 5.8, Color("#517c85") if product == P.POT_WATER else Color("#393f40"), true, -1.0, true)
+			_line(point + Vector2(7, 0), point + Vector2(13, 0), Color("#78563e"), 3.2)
+			if product != P.PAN:
+				_line(point + Vector2(-7, 0), point + Vector2(-12, 0), Color("#78563e"), 3.2)
+		P.KNIFE, P.SPOON, P.FORK, P.BOTTLE_OPENER, P.CORKSCREW:
+			_line(point + Vector2(-8, 8), point + Vector2(6, -6), Color("#c0c8c2"), 2.3)
+			if product == P.KNIFE:
+				_line(point + Vector2(0, 0), point + Vector2(8, -8), Color("#e0e5dd"), 4.4)
+			elif product == P.FORK:
+				for i in range(3):
+					var offset := Vector2(i * 2 - 2, i * 2 - 2)
+					_line(point + Vector2(3, -3) + offset, point + Vector2(8, -8) + offset, Color("#c0c8c2"), 1.2)
+			elif product == P.CORKSCREW:
+				_line(point + Vector2(1, -11), point + Vector2(11, -1), Color("#94724e"), 3.3)
+			elif product == P.SPOON:
+				canvas.draw_circle(point + Vector2(6, -6), 4.0, Color("#c0c8c2"), true, -1.0, true)
+			else:
+				canvas.draw_circle(point + Vector2(6, -6), 4.0, Color("#c0c8c2"), false, 1.8, true)
 
 
 func _percent(hundredths: int) -> String:
