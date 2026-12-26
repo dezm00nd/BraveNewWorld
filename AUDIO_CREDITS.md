@@ -13,3 +13,7 @@
 - *The Surreal Truth* — Joth. [Ambience Pack 1 — Sci Fi Horror](https://opengameart.org/content/ambience-pack-1-sci-fi-horror)
 
 Звуки ножовки `handsaw_loop.wav`, дождя `rain_loop.wav` и грома `thunder_rumble.wav` синтезированы для проекта.
+
+Звуки нарезки ножом `cook_knife.wav` и жарки `cook_fry.wav` созданы для игры с помощью Sound.
+
+Звуки действий персонажа созданы с помощью Sound. Из двух записей выделены и обработаны фрагменты дыхания, еды, перевязки, шитья, стирки, переодевания, поиска, подбора вещей, шарканья и падения.

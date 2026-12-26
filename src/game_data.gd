@@ -94,9 +94,7 @@ func _apply_rows(database: String, rows: Dictionary, defaults: Dictionary) -> vo
 		var candidate = row.value
 		if key == "audio.effects" and candidate is Dictionary:
 			candidate = candidate.duplicate()
-			for sound in ["zombie_moan", "zombie_growl", "glass_break", "cloth_tear", "handsaw", "weather_rain", "weather_thunder"]:
-				if not candidate.has(sound):
-					candidate[sound] = defaults[key][sound]
+			candidate.merge(defaults[key], false)
 		if not _same_shape(defaults[key], candidate, key in ["audio.effects", "audio.playlist"]):
 			push_warning("Invalid value in %s.sqlite: %s" % [database, key])
 			continue

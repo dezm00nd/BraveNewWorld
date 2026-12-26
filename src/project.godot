@@ -2,6 +2,7 @@ config_version=5
 
 [application]
 config/name="Прекрасный новый мир"
+config/version="0.0.6"
 config/icon="res://artwork/app_icon.png"
 config/windows_native_icon="res://artwork/app_icon.ico"
 run/main_scene="res://main.tscn"

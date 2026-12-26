@@ -4,6 +4,7 @@ const SHIRT_TONES := [
 	Color("#b5b698"), Color("#8e594e"), Color("#698875"), Color("#638492"),
 	Color("#9a8051"), Color("#7e7b9a"), Color("#aab6aa"), Color("#685957"),
 ]
+const COLORS := ["кремовый", "бордо", "зелёный", "голубой", "охра", "лиловый", "серый", "графит"]
 const SHIRT_NAMES := ["кремовая", "бордовая", "зелёная", "голубая", "охра", "лиловая", "светло-серая", "графитовая"]
 const PRINT_NAMES := ["однотонная", "в полоску", "в клетку", "с ромбами"]
 const DENIM_TONES := [Color("#a5b9c6"), Color("#829eb3"), Color("#5e819f"), Color("#456583"), Color("#2d4460"), Color("#202d43")]
@@ -15,15 +16,31 @@ const FOOTWEAR_ROW := 5
 const UNDERSHIRT_ROW := 6
 const SHORTS_ROW := 7
 const BARE_FEET_ROW := 8
-const WORN_ROW := 9
+const FOREARM_ROW := 9
+const BOOT_ROW := 10
+const WORN_ROW := 11
 const OUTFIT_ROWS := 5
-enum ShoeStyle { BARE, SNEAKERS, DRESS }
+enum ShoeStyle { BARE, SNEAKERS, DRESS, BOOTS }
+
+class Look:
+	var top := ""
+	var fabric := -1
+	var condition := 0
+	var denim := -1
+	var jeans_condition := 0
+	var hat := ""
+	var hat_tone := Color.WHITE
+	var hat_condition := 0
+	var shoes := ShoeStyle.BARE
+
+
 const BASES := [
 	preload("res://artwork/survivor.png"), preload("res://artwork/survivor_resting.png"),
 	preload("res://artwork/zombie.png"), preload("res://artwork/zombie_body.png"),
 ]
 
 var _atlas: ImageTexture
+var _headwear: ImageTexture
 
 
 static func outfit(seed_value: int) -> Vector2i:
@@ -38,8 +55,9 @@ static func shirt_description(variant: int) -> String:
 	return "%s, %s" % [SHIRT_NAMES[variant >> 2], PRINT_NAMES[variant & 3]]
 
 
-static func appearance(shirt: int, jeans: int, shirt_condition: int, jeans_condition: int) -> Vector4i:
-	return Vector4i(shirt if shirt_condition > 0 else -1, jeans if jeans_condition > 0 else -1, shirt_condition, jeans_condition)
+static func sleeve_length(look: Look) -> float:
+	var coverage: float = [1.0, 0.67, 0.36, 0.0][wear_stage(look.condition)]
+	return coverage * 0.35 if look.top == "tshirt" else coverage
 
 
 static func wear_stage(durability: int) -> int:
@@ -54,31 +72,104 @@ func _wear_row(stage: int) -> int:
 	return 0 if stage == 0 else WORN_ROW + (stage - 1) * OUTFIT_ROWS
 
 
-func draw(canvas: Node2D, sprite: Texture2D, bounds: Rect2, tint: Color, variants: Vector4i, footwear := -1) -> void:
+func draw(canvas: Node2D, sprite: Texture2D, bounds: Rect2, tint: Color, variants: Look) -> void:
 	canvas.draw_texture_rect(sprite, bounds, false, tint)
 	var pose := BASES.find(sprite)
 	if pose < 0:
 		return
 	if _atlas == null:
 		_atlas = _build_atlas()
+		_headwear = _build_headwear()
 	var size := sprite.get_size()
-	var shirt_stage := wear_stage(variants.z)
-	var jeans_stage := wear_stage(variants.w)
+	var shirt_stage := wear_stage(variants.condition)
+	var jeans_stage := wear_stage(variants.jeans_condition)
 	if shirt_stage > 0:
 		canvas.draw_texture_rect_region(_atlas, bounds, Rect2(Vector2(pose, UNDERSHIRT_ROW) * TILE, size), tint)
-	if variants.x >= 0 and shirt_stage < 3:
-		var shirt := Rect2(Vector2(pose, _wear_row(shirt_stage) + (variants.x & 3)) * TILE, size)
-		canvas.draw_texture_rect_region(_atlas, bounds, shirt, shirt_tone(variants.x) * tint)
+	if variants.fabric >= 0 and shirt_stage < 3:
+		var pattern := variants.fabric & 3
+		match variants.top:
+			"sweater": pattern = 3
+			"jacket", "hoodie", "tshirt": pattern = 0
+		var shirt := Rect2(Vector2(pose, _wear_row(shirt_stage) + pattern) * TILE, size)
+		canvas.draw_texture_rect_region(_atlas, bounds, shirt, shirt_tone(variants.fabric) * tint)
+		if variants.top == "tshirt":
+			canvas.draw_texture_rect_region(_atlas, bounds, Rect2(Vector2(pose, FOREARM_ROW) * TILE, size), tint)
 	if jeans_stage > 0:
 		canvas.draw_texture_rect_region(_atlas, bounds, Rect2(Vector2(pose, SHORTS_ROW) * TILE, size), tint)
-	if variants.y >= 0 and jeans_stage < 3:
+	if variants.denim >= 0 and jeans_stage < 3:
 		var jeans := Rect2(Vector2(pose, _wear_row(jeans_stage) + 4) * TILE, size)
-		canvas.draw_texture_rect_region(_atlas, bounds, jeans, DENIM_TONES[variants.y] * tint)
+		canvas.draw_texture_rect_region(_atlas, bounds, jeans, DENIM_TONES[variants.denim] * tint)
+	var footwear := variants.shoes
 	if footwear == ShoeStyle.BARE:
 		canvas.draw_texture_rect_region(_atlas, bounds, Rect2(Vector2(pose, BARE_FEET_ROW) * TILE, size), tint)
 	elif footwear >= 0:
 		var leather := Color("#715140") if footwear == ShoeStyle.DRESS else Color("#adbaa9")
-		canvas.draw_texture_rect_region(_atlas, bounds, Rect2(Vector2(pose, FOOTWEAR_ROW) * TILE, size), leather * tint)
+		if footwear == ShoeStyle.BOOTS:
+			leather = Color("#694e37")
+		canvas.draw_texture_rect_region(_atlas, bounds, Rect2(Vector2(pose, BOOT_ROW if footwear == ShoeStyle.BOOTS else FOOTWEAR_ROW) * TILE, size), leather * tint)
+
+	_details(canvas, bounds, pose, variants, tint)
+
+
+func _details(canvas: Node2D, bounds: Rect2, pose: int, look: Look, tint: Color) -> void:
+	var lying := pose % 2 == 1
+	var unit := bounds.size.y / (24.0 if lying else 32.0)
+	var head: Vector2 = bounds.position + bounds.size * [Vector2(0.63, 0.39), Vector2(0.91, 0.48), Vector2(0.41, 0.43), Vector2(0.91, 0.5)][pose]
+	var radius := unit * (3.7 if lying else 5.65)
+	if look.fabric >= 0:
+		var tone := shirt_tone(look.fabric) * tint
+		var shade := tone.darkened(0.55)
+		if look.top == "hoodie":
+			var opening := 1.96 if lying else 0.88
+			canvas.draw_arc(head, radius * 1.18, opening, TAU - opening, 15, shade, 2.9 * unit, true)
+			canvas.draw_arc(head, radius * 1.24, opening, TAU - opening, 15, tone.darkened(0.22), 1.7 * unit, true)
+			canvas.draw_arc(head, radius * 1.39, opening, TAU - opening, 15, tone, 0.5 * unit, true)
+		elif look.top == "jacket":
+			var collar := head - Vector2(radius * 0.85, 0)
+			for side in [-1, 1]:
+				var flap := collar + Vector2(-unit, side * radius * 0.65)
+				var edge := head + Vector2(-radius * 0.9 if lying else 0.0, side * radius * 1.4)
+				canvas.draw_line(flap, edge, shade, 2.0 * unit, true)
+				canvas.draw_line(flap, edge, tone.lightened(0.14), 0.6 * unit, true)
+			if lying:
+				canvas.draw_line(bounds.get_center(), collar, shade, 0.65 * unit, true)
+	if look.hat.is_empty():
+		return
+	var row := 1 if look.hat == "cap" else 0
+	var tone := look.hat_tone.darkened(0.2 if look.hat_condition <= 30 else 0.0) * tint
+	if lying:
+		head += Vector2(radius * 0.73, 0)
+		radius *= 0.72
+	var size := Vector2.ONE * radius * 3.2
+	canvas.draw_texture_rect_region(_headwear, Rect2(head - size * 0.5, size), Rect2(96 if lying else 0, row * 96, 96, 96), tone)
+
+
+func _build_headwear() -> ImageTexture:
+	# Draw the crown, seams and visor once for both standing and lying poses.
+	var image := Image.create_empty(192, 192, false, Image.FORMAT_RGBA8)
+	for x in range(96):
+		for y in range(96):
+			var p := (Vector2(x, y) - Vector2(48, 48)) / 30.0
+			var distance := p.length()
+			var shade := 0.97 - 0.33 * distance * distance - 0.15 * p.y
+			var grain := float((x * 17 + y * 13 + x * y) % 17 - 8) * 0.008
+			for lying in [0, 1]:
+				var u: int = x + 96 * lying
+				if lying and p.x < -0.36:
+					continue
+				if distance < 1.0:
+					var knit := shade + grain + 0.055 * sin(43.0 * p.y + p.x)
+					if p.x > 0.62 - p.y * p.y * 0.5:
+						knit *= 0.62
+					image.set_pixel(u, y, Color(knit, knit, knit))
+					var seam := absf(sin(p.angle() * 3.0)) * distance
+					var panel := shade + grain - (0.19 if seam < 0.025 or distance < 0.09 else 0.0)
+					image.set_pixel(u, y + 96, Color(panel, panel, panel))
+				var brim := Vector2((p.x - 0.78) / 0.72, p.y / 0.76).length()
+				if not lying and p.x > 0.7 - p.y * p.y * 0.4 and brim < 1.0:
+					var value := 0.74 - brim * 0.21 + grain + (0.14 if absf(brim - 0.87) < 0.035 else 0.0)
+					image.set_pixel(u, y + 96, Color(value, value, value))
+	return ImageTexture.create_from_image(image)
 
 
 func _build_atlas() -> ImageTexture:
@@ -108,6 +199,14 @@ func _build_atlas() -> ImageTexture:
 					for pattern in range(4):
 						var value := clampf(shade * _print_shade(u, v, pattern), 0.0, 1.0)
 						_paint_fabric(atlas, pose * TILE + x, y, pattern, Color(value, value, value, shirt_alpha), tear_distance)
+					var forearm := x > 100 - int(absf(y - 96) * 0.1)
+					if horizontal:
+						forearm = x < 118 and (y < 17 or y > base.get_height() - 17)
+					elif pose == 2:
+						forearm = x > 96 and (y < 42 or y > 135)
+					if forearm:
+						var skin := Color("#9c7761") if pose < 2 else Color("#8b7670")
+						atlas.set_pixel(pose * TILE + x, FOREARM_ROW * TILE + y, Color(skin * (0.55 + shade * 0.65), shirt_alpha))
 					var torso := y >= 24 and y <= 70 if horizontal else x < 111
 					var tone := Color("#9b9c8e") if torso else Color("#a89886")
 					atlas.set_pixel(pose * TILE + x, UNDERSHIRT_ROW * TILE + y, Color(tone.darkened((1.0 - shade) * 0.55), shirt_alpha))
@@ -123,6 +222,10 @@ func _build_atlas() -> ImageTexture:
 					var tone := Color("#575451") if shorts else Color("#a89886")
 					atlas.set_pixel(pose * TILE + x, SHORTS_ROW * TILE + y, Color(tone.darkened((1.0 - shade) * 0.55), denim_alpha))
 				var shoe_alpha := shoes.get_pixel(x, y).a * pixel.a
+				var boot_alpha := maxf(shoe_alpha, denim_alpha if pose % 2 == 1 and x < 34 else 0.0)
+				if boot_alpha > 0.0:
+					var leather := shade * (0.62 if x == 31 or x == 32 else 1.0)
+					atlas.set_pixel(pose * TILE + x, BOOT_ROW * TILE + y, Color(leather, leather, leather, boot_alpha))
 				if shoe_alpha > 0.0:
 					atlas.set_pixel(pose * TILE + x, FOOTWEAR_ROW * TILE + y, Color(shade, shade, shade, shoe_alpha))
 					atlas.set_pixel(pose * TILE + x, BARE_FEET_ROW * TILE + y, Color(Color("#9f8f80").darkened((1.0 - shade) * 0.6), shoe_alpha))
@@ -186,7 +289,13 @@ func _polygon(image: Image, vertices: Array[Vector2]) -> void:
 
 
 func _paint_shoes(pose: int, shoes: Image) -> void:
-	if pose == 2:
+	if pose == 0:
+		_polygon(shoes, [Vector2(151, 61), Vector2(181, 62), Vector2(181, 88), Vector2(151, 88)])
+		_polygon(shoes, [Vector2(146, 122), Vector2(179, 121), Vector2(180, 150), Vector2(146, 151)])
+	elif pose == 1:
+		for y in [16, 43]:
+			_polygon(shoes, [Vector2(0, y), Vector2(25, y), Vector2(25, y+21), Vector2(0, y+21)])
+	elif pose == 2:
 		_polygon(shoes, [Vector2(124, 67), Vector2(143, 71), Vector2(145, 90), Vector2(130, 98), Vector2(123, 94)])
 		_polygon(shoes, [Vector2(101, 103), Vector2(117, 108), Vector2(116, 127), Vector2(105, 134), Vector2(97, 125)])
 	elif pose == 3:

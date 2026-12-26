@@ -1,4 +1,4 @@
-[gd_scene load_steps=8 format=3]
+[gd_scene load_steps=12 format=3]
 
 [ext_resource type="Script" path="res://game.gd" id="1"]
 [ext_resource type="Script" path="res://main_menu.gd" id="2"]
@@ -6,6 +6,19 @@
 [ext_resource type="Shader" path="res://night_shade.gdshader" id="4"]
 [ext_resource type="Script" path="res://watch_alarm.gd" id="5"]
 [ext_resource type="Script" path="res://minimap.gd" id="6"]
+[ext_resource type="Shader" path="res://surface.gdshader" id="7"]
+
+[sub_resource type="FastNoiseLite" id="ReliefNoise"]
+frequency = 0.036
+fractal_octaves = 5
+
+[sub_resource type="NoiseTexture2D" id="Relief"]
+seamless = true
+noise = SubResource("ReliefNoise")
+
+[sub_resource type="ShaderMaterial" id="SurfaceMaterial"]
+shader = ExtResource("7")
+shader_parameter/relief = SubResource("Relief")
 
 [sub_resource type="ShaderMaterial" id="NightMaterial"]
 shader = ExtResource("4")
@@ -19,6 +32,13 @@ offset_right = 1200.0
 offset_bottom = 800.0
 mouse_filter = 2
 
+[node name="Terrain" type="Node2D" parent="MapClip"]
+texture_repeat = 3
+
+[node name="Surface" type="Node2D" parent="MapClip"]
+visible = false
+material = SubResource("SurfaceMaterial")
+
 [node name="World" type="Node2D" parent="MapClip"]
 texture_repeat = 3
 
@@ -27,6 +47,8 @@ material = SubResource("NightMaterial")
 offset_right = 1200.0
 offset_bottom = 800.0
 mouse_filter = 2
+
+[node name="PlayerPanel" type="Node2D" parent="."]
 
 [node name="Interface" type="Node2D" parent="."]
 

@@ -11,6 +11,9 @@ var clouds := 0.0
 var wind := 0.0
 var flash := 0.0
 var lightning_id := -1
+var wetness := 0.0
+var snow_cover := 0.0
+var month := 1
 
 var _rules: Dictionary
 var _source := Vector2i.ZERO
@@ -61,25 +64,37 @@ func outdoor_temperature(base: float) -> float:
 	return lerpf(base, minf(base, 0.7), cold_air)
 
 
+func advance_ground(hours: float, temperature: float, daylight: float) -> void:
+	# Normalized surface reservoirs. Meltwater feeds the same depressions as rain.
+	var sun := daylight * (1.0 - clouds)
+	var melt_rate := maxf(temperature, 0.0) * (0.014 + 0.009 * sun) + rain * 0.11
+	var melted := minf(snow_cover, hours * melt_rate)
+	snow_cover = clampf(snow_cover + snow * hours * 0.41 - melted, 0.0, 1.0)
+	var evaporation := (0.028 + maxf(temperature, 0.0) * 0.004 + sun * 0.095 + wind * 0.0006)
+	evaporation *= 1.0 - 0.8 * smoothstep(0.0, 0.3, snow_cover)
+	wetness = clampf(wetness + melted * 0.75 + hours * (rain * 0.72 - evaporation * (1.0 - rain)), 0.0, 1.0)
+
+
 func _plan_day(date: Dictionary, map_seed: int) -> void:
 	var random := RandomNumberGenerator.new()
 	random.seed = hash([map_seed, date.year, date.month, date.day, 4619])
-	var month: int = date.month - 1
+	month = date.month
+	var index := month - 1
 	var year: int = date.year
 	var leap := year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-	var days := float(MONTH_DAYS[month]) + int(month == 1 and leap)
-	var wet := clampf(float(_rules.wet_days[month]) / days, 0.0, 1.0)
-	var snowy := clampf(float(_rules.snow_days[month]) / days, 0.0, wet)
+	var days := float(MONTH_DAYS[index]) + int(index == 1 and leap)
+	var wet := clampf(float(_rules.wet_days[index]) / days, 0.0, 1.0)
+	var snowy := clampf(float(_rules.snow_days[index]) / days, 0.0, wet)
 	var roll := random.randf()
 	_event = Event.DRY
 	if roll < snowy:
 		_event = Event.SNOW
 	elif roll < wet:
-		var storm_chance := clampf(float(_rules.storm_chance[month]) / 100.0, 0.0, 1.0)
+		var storm_chance := clampf(float(_rules.storm_chance[index]) / 100.0, 0.0, 1.0)
 		_event = Event.STORM if random.randf() < storm_chance else Event.RAIN
 	_cloud_cover = random.randf_range(0.22, 0.53) if _event != Event.DRY else random.randf_range(0.0, 0.27)
 	_fog_cover = random.randf_range(0.38, 0.82) if _event != Event.SNOW and random.randf() < float(_rules.fog_chance) / 100.0 else 0.0
-	_base_wind = maxf(0.0, float(_rules.wind_mph[month])) * 2.5 * random.randf_range(0.7, 1.25)
+	_base_wind = maxf(0.0, float(_rules.wind_mph[index])) * 2.5 * random.randf_range(0.7, 1.25)
 	_starts = random.randf_range(13.0, 19.0) if _event == Event.STORM else random.randf_range(0.6, 17.4)
 	var duration := random.randf_range(1.4, 4.1) if _event == Event.STORM else random.randf_range(2.5, 8.0)
 	_ends = minf(23.95, _starts + duration)

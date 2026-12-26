@@ -223,7 +223,8 @@ namespace BraveNewWorldTools
             using (Sqlite world = new Sqlite(DataFiles.PathFor(directory, "world"), true))
                 world.AddMissingParameters(DataFiles.PathFor(stockDirectory, "world"), "map.garage_chance");
             AddEffectDefaults(DataFiles.PathFor(directory, "audio"), DataFiles.PathFor(stockDirectory, "audio"),
-                "glass_break", "cloth_tear", "handsaw", "weather_rain", "weather_thunder");
+                "glass_break", "cloth_tear", "handsaw", "cook_knife", "cook_fry", "weather_rain", "weather_thunder",
+                "breathe", "wrap", "stitch", "dress", "scuff", "fall", "search", "pickup", "bite_food", "wash");
         }
 
         public static void MigrateZombiePopulation(string directory, string stockDirectory)
@@ -362,6 +363,11 @@ namespace BraveNewWorldTools
                     "(key = 'zombie.damage' AND CAST(value AS INTEGER) = 16) OR " +
                     "(key = 'doors.strength' AND CAST(value AS INTEGER) = 3) OR " +
                     "(key = 'doors.window_strength' AND CAST(value AS INTEGER) = 1) OR " +
+                    "(key = 'survival.hunger_rate' AND CAST(value AS REAL) = 0.2) OR " +
+                    "(key = 'fatigue.walk_per_hour' AND CAST(value AS REAL) = 5.0) OR " +
+                    "(key = 'fatigue.run_per_hour' AND CAST(value AS REAL) = 17.0) OR " +
+                    "(key = 'fatigue.attack_points' AND CAST(value AS REAL) = 0.4) OR " +
+                    "(key = 'fatigue.chop_per_hour' AND CAST(value AS REAL) = 22.0) OR " +
                     "(key = 'survival.thirst_rate' AND CAST(value AS REAL) = 0.35)");
                 db.Execute("UPDATE main.parameters AS current SET label = (SELECT label FROM stock.parameters WHERE key = current.key) " +
                     "WHERE key IN ('zombie.damage', 'doors.strength', 'sewing.repair_points', 'survival.carry_limit')");
@@ -371,12 +377,12 @@ namespace BraveNewWorldTools
                 db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
                     "WHERE key GLOB 'unarmed.*' OR key GLOB 'survival.health_recovery_*' " +
                     "OR key = 'survival.clothing_wear_per_hit' OR key = 'zombie.damage_spread' OR key GLOB 'zombie_hit.*' " +
-                    "OR key GLOB 'sewing.*' OR key = 'zombie.player_reanimation_minutes' " +
+                    "OR key GLOB 'sewing.*' OR key GLOB 'injury.*' OR key = 'zombie.player_reanimation_minutes' " +
                     "OR key GLOB 'storage.*' OR key = 'doors.garage_strength' OR key GLOB 'woodcutting.*' OR key GLOB 'fatigue.*' " +
                     "OR key GLOB 'running.*' OR key GLOB 'strength.*' OR key GLOB 'overload.*' OR key GLOB 'weather.*' OR key GLOB 'cooking.*' " +
                     "OR key GLOB 'lighting.*' " +
                     "OR key IN ('player.fence_vault_cost', 'player.vision_degrees')");
-                db.Execute("DELETE FROM main.parameters WHERE key IN ('player.run_speed', 'zombie.shelter_margin')");
+                db.Execute("DELETE FROM main.parameters WHERE key IN ('player.run_speed', 'zombie.shelter_margin', 'sewing.wash_item_seconds')");
             }
         }
 
@@ -419,6 +425,8 @@ namespace BraveNewWorldTools
                 db.Execute("ATTACH DATABASE ? AS stock", stockPath);
                 db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
                     "WHERE key GLOB 'item.shirt.*' OR key GLOB 'item.jeans.*' " +
+                    "OR key GLOB 'item.tshirt.*' OR key GLOB 'item.hoodie.*' OR key GLOB 'item.sweater.*' OR key GLOB 'item.jacket.*' " +
+                    "OR key GLOB 'item.cap.*' OR key GLOB 'item.beanie.*' OR key GLOB 'item.boots.*' " +
                     "OR key GLOB 'item.sneakers.*' OR key GLOB 'item.dress_shoes.*' " +
                     "OR key GLOB 'item.needle.*' OR key GLOB 'item.thread.*' OR key GLOB 'item.rags.*' OR key GLOB 'item.denim.*' " +
                     "OR key GLOB 'item.flashlight.*' OR key GLOB 'item.sheet.*' OR key GLOB 'item.battery.*' " +
@@ -803,7 +811,7 @@ namespace BraveNewWorldTools
                 if (field.Key == "loot_chance")
                     tooltip = parameter.Section == "Аксессуары"
                         ? "Шанс получить аксессуар после его выбора системой добычи. 0% отключает выпадение."
-                        : parameter.Section == "Одежда" ? "Шанс получить выбранную пару обуви при обыске зомби."
+                        : parameter.Section == "Одежда" ? "Шанс появления новой одежды в шкафу. Для кроссовок и туфель — шанс появления на зомби после выбора пары."
                         : "Вероятность появления предмета в предназначенном для него контейнере.";
                 grid.Columns.Add(new DataGridViewTextBoxColumn {
                     Name = field.Key, HeaderText = header, ToolTipText = tooltip,

@@ -27,7 +27,10 @@ var lakes: Array[Rect2] = []
 var river_positions := PackedFloat32Array()
 var ford_offset := 0.0
 var chunks := {}
-var crown_texture: Texture2D
+const CANOPIES = preload("res://artwork/canopies.png")
+var foliage: Array[Texture2D] = []
+var shadow_vector := Vector2.ZERO
+var sunlight := 0.0
 var felled_trees := {}
 
 
@@ -207,13 +210,17 @@ func movement_factor(point: Vector2) -> float:
 	return 1.0
 
 
-func draw_ground(canvas: Node2D, visible: Rect2) -> void:
+func draw_ground(canvas: Node2D, visible: Rect2, surface_mask := false) -> void:
 	var area := _chunk_area(visible)
 	for y in range(area.position.y, area.end.y):
 		for x in range(area.position.x, area.end.x):
 			var coord := Vector2i(x, y)
 			var rect := Rect2(Vector2(coord) * chunk_size, Vector2.ONE * chunk_size)
-			if town.encloses(rect) or not bounds.intersects(rect):
+			if town.encloses(rect):
+				if surface_mask:
+					canvas.draw_rect(rect, Color.BLACK)
+				continue
+			if not bounds.intersects(rect):
 				continue
 			var chunk := _chunk(coord)
 			if chunk.ground == null:
@@ -230,24 +237,38 @@ func _paint_ground(origin: Vector2) -> Texture2D:
 			var point := origin + Vector2(x - 0.5, y - 0.5) * step
 			if town.has_point(point):
 				continue
+			var distance := point.distance_to(point.clamp(town.position, town.end))
 			var meters := _meters(point)
 			var damp := banks.get_noise_2dv(meters)
 			var cover := vegetation.get_noise_2dv(meters)
-			var tint := Color(0.41, 0.44, 0.25, 0.55).lerp(Color(0.16, 0.24, 0.15, 0.68), smoothstep(-0.13, 0.26, cover))
+			var patch := vegetation.get_noise_2dv(meters * 24.0)
+			var forest := smoothstep(-0.13, 0.26, cover)
+			var tint := Color("#aa9957").lerp(Color("#425631"), forest)
+			tint = tint.lerp(Color("#766144"), smoothstep(0.18, 0.52, patch))
+			tint.a = clampf(0.31 + patch * 0.28, 0.12, 0.55)
 			match _water(meters):
 				Water.DEEP:
 					var ripples := sin(meters.y * 2.1 + sin(meters.x * 0.22) + damp * 17.0)
-					tint = Color(0.13, 0.24, 0.25).lightened(0.06 + ripples * 0.025 + damp * 0.07)
+					var glint := vegetation.get_noise_2dv(meters * Vector2(31, 170))
+					tint = Color("#244044").lightened(0.06 + ripples * 0.018 + damp * 0.07 + glint * 0.12)
 				Water.SHALLOW:
 					tint = Color(0.32, 0.37, 0.30).lightened(damp * 0.12)
+			if distance < 160.0 and tint.a < 1.0:
+				tint.a *= smoothstep(0.0, 160.0, distance)
 			image.set_pixel(x, y, tint)
 	return ImageTexture.create_from_image(image)
 
 
 func draw_plants(canvas: Node2D, visible: Rect2, player: Vector2, crowns: bool, shaking_tree := Vector4.ZERO, shake := Vector2.ZERO) -> void:
-	if crown_texture == null:
-		crown_texture = _paint_crown()
-	var area := _chunk_area(visible.grow(MAX_CROWN_METERS * scale))
+	if foliage.is_empty():
+		# Downsample once, keeping neighbouring atlas cells out of the leaf edges.
+		var atlas := CANOPIES.get_image()
+		for i in range(4):
+			var image := atlas.get_region(Rect2i((i % 2) * 627, (i >> 1) * 627, 627, 627))
+			var size := 80 if i == 3 else 224
+			image.resize(size, size, Image.INTERPOLATE_LANCZOS)
+			foliage.append(ImageTexture.create_from_image(image))
+	var area := _chunk_area(visible.grow(MAX_CROWN_METERS * scale * 1.65))
 	for y in range(area.position.y, area.end.y):
 		for x in range(area.position.x, area.end.x):
 			var chunk := _chunk(Vector2i(x, y))
@@ -256,34 +277,23 @@ func draw_plants(canvas: Node2D, visible: Rect2, player: Vector2, crowns: bool, 
 				var rect := Rect2(center, Vector2.ZERO).grow(tree.w)
 				if tree == shaking_tree:
 					rect.position += shake
-				if not visible.intersects(rect):
+				var cast := Rect2(rect.position + shadow_vector * tree.w * 0.38, rect.size)
+				if not visible.intersects(rect) and (crowns or not visible.intersects(cast)):
 					continue
+				var variety := posmod(hash(center), 3)
+				var texture := foliage[variety]
 				if crowns:
-					var alpha := 0.4 if center.distance_squared_to(player) < tree.w * tree.w else 0.96
-					var warmth := 0.87 + fposmod(tree.x + tree.y, 23.0) / 100.0
-					canvas.draw_texture_rect(crown_texture, rect, false, Color(warmth, 1.0, 0.94, alpha))
+					var near := smoothstep(tree.w * 0.72, tree.w * 1.12, center.distance_to(player))
+					var tone := 0.78 + fposmod(tree.x + tree.y, 22.0) * 0.01
+					canvas.draw_texture_rect(texture, rect, false, Color(tone, 0.93, 0.91, lerpf(0.32, 1.0, near)))
 				else:
-					canvas.draw_texture_rect(crown_texture, Rect2(rect.position + Vector2(tree.w * 0.22, tree.w * 0.18), rect.size), false, Color(0.06, 0.08, 0.04, 0.36))
-					canvas.draw_circle(center, tree.z, Color("#514638"), true, -1.0, true)
+					canvas.draw_texture_rect(texture, cast, false, Color(0.05, 0.08, 0.10, 0.19 + sunlight * 0.39))
+					canvas.draw_circle(center, tree.z, Color("#362a22"), true, -1.0, true)
+					canvas.draw_circle(center - shadow_vector * tree.z * 0.13, tree.z * 0.81, Color("#6b543c"), true, -1.0, true)
 			if not crowns:
 				for bush in chunk.bushes:
 					var rect := Rect2(Vector2(bush.x, bush.y), Vector2.ZERO).grow(bush.z)
 					if visible.intersects(rect):
-						canvas.draw_texture_rect(crown_texture, rect, false, Color(1.02, 1.03, 0.78 + bush.w * 0.22))
-
-
-func _paint_crown() -> Texture2D:
-	var image := Image.create_empty(128, 128, false, Image.FORMAT_RGBA8)
-	var leaves := FastNoiseLite.new()
-	leaves.seed = 89123
-	leaves.frequency = 0.17
-	for y in range(128):
-		for x in range(128):
-			var point := Vector2(x - 63.5, y - 63.5)
-			var clusters := leaves.get_noise_2dv(point * 0.36)
-			var edge := 56.0 - point.length() + clusters * 27.0 + cos(point.angle() * 7.0) * 3.0
-			var tone := clampf(0.52 + clusters * 0.83 + leaves.get_noise_2dv(point * 2.6) * 0.33 - (point.x + point.y) * 0.004, 0.0, 1.0)
-			var leaf := Color("#202f21").lerp(Color("#66754a"), tone)
-			leaf.a = smoothstep(-2.0, 2.0, edge)
-			image.set_pixel(x, y, leaf)
-	return ImageTexture.create_from_image(image)
+						var shade := Rect2(rect.position + shadow_vector * bush.z * 0.27, rect.size)
+						canvas.draw_texture_rect(foliage[3], shade, false, Color(0.08, 0.09, 0.1, 0.36))
+						canvas.draw_texture_rect(foliage[3], rect, false, Color(0.75 + bush.w * 0.18, 0.87, 0.82))

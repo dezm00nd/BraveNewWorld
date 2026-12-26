@@ -23,7 +23,10 @@ var _local_steps: Array[AudioStreamPlayer] = []
 var _music: Array[AudioStreamPlayer] = []
 var _tracks: Array[AudioStream] = []
 var _cloth_tear := AudioStreamPlayer.new()
+var _hand_work := AudioStreamPlayer.new()
+var _current_work := ""
 var _tree_chop := AudioStreamPlayer.new()
+var _cooking := AudioStreamPlayer.new()
 var _saw := AudioStreamPlayer.new()
 var _rain := AudioStreamPlayer.new()
 var _thunder := AudioStreamPlayer.new()
@@ -65,10 +68,13 @@ func _ready() -> void:
 	_listener.make_current()
 	_cloth_tear.volume_db = -6.0
 	add_child(_cloth_tear)
+	_hand_work.volume_db = -11.0
+	add_child(_hand_work)
 	_tree_chop.volume_db = -5.0
 	add_child(_tree_chop)
 	_saw.volume_db = -7.0
 	add_child(_saw)
+	add_child(_cooking)
 	add_child(_rain)
 	add_child(_thunder)
 	_voices = _make_spatial_voices(GameData.integer("audio.spatial_voices"))
@@ -185,6 +191,16 @@ func play_at(sound: String, position: Vector2, bus := "Impacts", pitch := 1.0, g
 	_play_spatial(_voices, sound, position, bus, pitch, gain)
 
 
+func hand_work(sound: String) -> void:
+	if sound == _current_work:
+		return
+	_current_work = sound
+	_hand_work.stop()
+	_hand_work.stream = null
+	if not sound.is_empty():
+		_play_loop(_hand_work, sound)
+
+
 func start_cloth_tear() -> void:
 	_play_loop(_cloth_tear, "cloth_tear")
 
@@ -223,6 +239,21 @@ func play_tree_chop() -> void:
 func stop_tree_chop() -> void:
 	_tree_chop.stop()
 	_tree_chop.stream = null
+
+
+func set_cooking_sound(sound: String) -> void:
+	_cooking.stop()
+	_cooking.stream = null
+	if not sound.is_empty():
+		_cooking.volume_db = -3.0 if sound == "cook_knife" else -1.0
+		_play_loop(_cooking, sound)
+
+
+func knife_stroke(elapsed: float) -> float:
+	# The trimmed recording has seven cuts, centred in half-second intervals.
+	if _cooking.playing:
+		elapsed = maxf(0.0, _cooking.get_playback_position() + AudioServer.get_time_since_last_mix() - AudioServer.get_output_latency())
+	return pow(0.5 - 0.5 * cos(elapsed * TAU * 2.0), 2.0)
 
 
 func start_saw() -> void:

@@ -1,4 +1,5 @@
 extends RefCounted
+const Injuries = preload("res://injuries.gd")
 const Cooking = preload("res://cooking.gd")
 
 const Inventory = preload("res://inventory.gd")
@@ -54,9 +55,32 @@ var shadow := GradientTexture2D.new()
 var fog_texture := GradientTexture2D.new()
 var weather_offsets := PackedVector2Array()
 var clothing := Clothing.new()
+const FIXTURES = preload("res://artwork/fixtures.png")
+const Lighting = preload("res://lighting.gd")
+var bath: Texture2D
+var toilet: Texture2D
+var stove_top: Texture2D
+var armchair: Texture2D
+var shadow_vector := Vector2.ZERO
+var sunlight := 0.0
+var contact := StyleBoxFlat.new()
+
+
+func _fixture_sprite(atlas: Image, region: Rect2i, size: Vector2i) -> Texture2D:
+	var sprite := atlas.get_region(region)
+	sprite.resize(size.x, size.y, Image.INTERPOLATE_LANCZOS)
+	return ImageTexture.create_from_image(sprite)
 
 
 func _init() -> void:
+	var atlas := FIXTURES.get_image()
+	bath = _fixture_sprite(atlas, Rect2i(185, 7, 258, 620), Vector2i(60, 136))
+	toilet = _fixture_sprite(atlas, Rect2i(750, 6, 380, 620), Vector2i(58, 86))
+	stove_top = _fixture_sprite(atlas, Rect2i(47, 641, 532, 602), Vector2i(72, 84))
+	armchair = _fixture_sprite(atlas, Rect2i(627, 634, 627, 614), Vector2i(84, 76))
+	contact.bg_color = Color(0.04, 0.04, 0.03, 0.48)
+	contact.shadow_color = Color(0.025, 0.035, 0.04, 0.56)
+	contact.shadow_size = 10
 	var falloff := Gradient.new()
 	falloff.colors = PackedColorArray([Color.BLACK, Color(0.0, 0.0, 0.0, 0.62), Color(0.0, 0.0, 0.0, 0.0)])
 	falloff.offsets = PackedFloat32Array([0.0, 0.46, 1.0])
@@ -73,8 +97,23 @@ func _init() -> void:
 	fog_texture.fill_to = Vector2(1.0, 0.5)
 	var weather_random := RandomNumberGenerator.new()
 	weather_random.seed = 7159
-	for i in range(215):
+	for i in range(400):
 		weather_offsets.append(Vector2(weather_random.randf(), weather_random.randf()))
+
+
+func render_player_panel(game, layer: Node2D) -> void:
+	canvas = layer
+	var bag: Inventory = game.inventory
+	var mouse := layer.get_local_mouse_position()
+	if bag.page in Inventory.CHARACTER_TABS:
+		_character(game, mouse)
+	else:
+		_inventory(game, mouse)
+	var frame := bag.panel_frame
+	var tone := GREEN if bag.moving_panel or bag.on_header(mouse) else FRAME
+	for x in range(int(frame.position.x) + 42, int(frame.end.x), 104):
+		for y in [9, 13]:
+			_box(Rect2(x, frame.position.y + y, 26, 2), tone)
 
 
 func render_interface(game, layer: Node2D) -> void:
@@ -82,22 +121,24 @@ func render_interface(game, layer: Node2D) -> void:
 	if game.menu.visible:
 		return
 	if game.round_state != game.RoundState.RUNNING:
-		_end_screen(game)
+		if game.fall_time >= game.FALL_SECONDS:
+			_end_screen(game)
 		return
 	var inventory = game.inventory
 	var mouse: Vector2 = game.get_local_mouse_position()
-	if game.cook_duration > 0.0:
-		_action_progress("Готовка на плите", game.cook_left, game.cook_duration)
+	if game.washing != null:
+		var job = game.washing
+		var left: float = job.duration - job.elapsed
+		_action_progress("Стирка %d/%d · %s" % [job.done + 1, job.total, _wash_time(game, left)], left, job.duration)
+	elif game.cook_duration > 0.0:
+		var frying: bool = not game.disinfecting and Cooking.RECIPES[game.cook_recipe][1] == Inventory.Product.PAN
+		var stage := "Нарезка" if game.cook_cutting else ("Жарка" if frying else "Варка")
+		_action_progress("Кипячение ткани" if game.disinfecting else stage, game.cook_left, game.cook_duration)
 	elif game.cook_stove != null:
 		_cooking_menu(game, mouse)
 	elif game.saw_target != null:
 		_action_progress("Распил бревна", game.saw_left, game.saw_duration)
 	elif inventory.visible:
-		_box(game.VIEW_AREA, Color(INK, 0.53))
-		if inventory.page == Inventory.Page.CHARACTER:
-			_character(game, mouse)
-		else:
-			_inventory(game, mouse)
 		if game.clothing_target != null:
 			var label := "Починка одежды" if game.clothing_action == Inventory.ItemAction.REPAIR else "Разбор одежды"
 			_action_progress(label, game.clothing_action_left, game.clothing_action_duration)
@@ -110,10 +151,20 @@ func render_interface(game, layer: Node2D) -> void:
 		if not context.is_empty():
 			_world_tip(context)
 	_hud(game, mouse)
+	# Keep the hands visible when an open panel covers the survivor.
+	if game.player_panel.visible and not game.gesture.is_empty():
+		var screen: Vector2 = game.player_position - game.camera_origin
+		if inventory.panel_frame.grow(20).has_point(screen - inventory.panel_offset):
+			var center := Vector2(600, 49)
+			canvas.draw_circle(center, 44, Color(INK, 0.9))
+			canvas.draw_arc(center, 44, -PI * 0.5, TAU * game.gesture_time / game.gesture_duration - PI * 0.5, 48, GREEN, 2, true)
+			_hand_pose(game, center, Vector2.RIGHT, Color.WHITE, inventory.outfit(), 1.55)
 	if not game.skill_level_notices.is_empty():
 		_skill_level_notices(game)
 	if inventory.menu_stack != null:
 		_item_menu(inventory, mouse, game.held_product == Inventory.Product.HANDSAW)
+	if game.water_menu != null:
+		_water_menu(game, mouse)
 	if game.window_menu_target != null:
 		var rect: Rect2 = game.window_menu_rect
 		_box(Rect2(rect.position + Vector2(2, 3), rect.size), Color(INK, 0.72))
@@ -123,6 +174,55 @@ func render_interface(game, layer: Node2D) -> void:
 			_box(row, Color("#344b44") if row.has_point(mouse) else PANEL)
 			_text(row.position + Vector2(12, 24), actions[i], 16, PAPER)
 		_outline(rect, FRAME)
+
+
+func _wash_time(game, seconds: float) -> String:
+	var remaining := maxi(0, ceili(seconds * 3600.0 / game.HOUR_DURATION - 0.000001))
+	return "%d:%02d" % [floori(remaining / 60.0), remaining % 60]
+
+
+func _water_menu(game, mouse: Vector2) -> void:
+	var popup = game.water_menu
+	var main: Rect2 = popup.main
+	var row_height: int = popup.ROW
+	_box(Rect2(main.position + Vector2(2, 3), main.size), Color(INK, 0.72))
+	for i in range(2):
+		var row := Rect2(main.position + Vector2(0, i * row_height), Vector2(main.size.x, row_height))
+		_box(row, Color("#344b44") if row.has_point(mouse) or (i == 1 and popup.expanded) else PANEL)
+		_text(row.position + Vector2(12, 24), "Попить" if i == 0 else "Постирать", 16, PAPER)
+		if i == 1:
+			_right(row.end - Vector2(12, 12), "‹" if popup.submenu.position.x < main.position.x else "›", 20, GREEN)
+	_outline(main, FRAME)
+	if not popup.expanded:
+		return
+	var submenu: Rect2 = popup.submenu
+	var header := Rect2(submenu.position, Vector2(submenu.size.x, row_height))
+	_box(Rect2(submenu.position + Vector2(2, 3), submenu.size), Color(INK, 0.72))
+	_box(submenu, PANEL)
+	if popup.items.is_empty():
+		_text(header.position + Vector2(12, 24), "Нет грязных вещей", 16, MUTED)
+	else:
+		var duration := 0.0
+		for item: Inventory.Stack in popup.items:
+			duration += item.quantity * game.wash_seconds(item)
+		_box(header, Color("#426452") if header.has_point(mouse) else Color("#293e38"))
+		_text(header.position + Vector2(12, 24), "Постирать всё", 16, GREEN)
+		_right(header.end - Vector2(12, 12), "Игровое время · " + _wash_time(game, duration), 15, GREEN)
+		for i in range(popup.scroll, mini(popup.items.size(), popup.scroll + Inventory.VISIBLE_ROWS)):
+			var stack: Inventory.Stack = popup.items[i]
+			var row := Rect2(header.position + Vector2(0, (i - popup.scroll + 1) * row_height), header.size)
+			if row.has_point(mouse):
+				_box(row, Color("#344b44"))
+			_item_icon(stack, row.position + Vector2(20, 18))
+			var details := "×%d" % stack.quantity if Inventory.is_fabric(stack.product) else "%d%%" % stack.dirt
+			if game.inventory.equipment.has(stack):
+				details = "надето · " + details
+			details += "  ·  " + _wash_time(game, stack.quantity * game.wash_seconds(stack))
+			var width := row.size.x - _text_width(details, 14) - 60.0
+			_text(row.position + Vector2(40, 23), _fit_name(Inventory.display_name(stack), 15, width), 15, PAPER)
+			_right(row.end - Vector2(12, 13), details, 14, MUTED)
+		_inventory_scrollbar(Rect2(header.position + Vector2(0, row_height), submenu.size - Vector2(0, row_height)), popup.items.size(), popup.scroll)
+	_outline(submenu, FRAME)
 
 
 func _skill_level_notices(game) -> void:
@@ -150,6 +250,35 @@ func _hud(game, mouse: Vector2) -> void:
 	var can_swing: bool = game.stamina >= game.SWING_COST or not Inventory.is_weapon(game.held_product)
 	_meter(Rect2(24, 41, 154, 8), stamina, Color("#b6cc86") if can_swing else ORANGE)
 	_needs_hud(game.need_level(game.hunger), game.need_level(game.thirst), game.fatigue_level(), mouse)
+	if not game.injuries.active.is_empty():
+		var warning := "Травмы"
+		var tone := GREEN
+		var bleeding := 0
+		var infected := 0
+		var dirty := 0
+		for injury in game.injuries.active:
+			bleeding += int(injury.dressing == Injuries.NONE)
+			infected += int(injury.infected)
+			dirty += int(injury.dressing == Inventory.Fabric.DIRTY)
+		var count: int = game.injuries.active.size()
+		if bleeding:
+			warning = "Кровотечение"
+			count = bleeding
+			tone = RED
+		elif infected:
+			warning = "Инфекция"
+			count = infected
+			tone = RED
+		elif dirty:
+			warning = "Смените повязку"
+			count = dirty
+			tone = YELLOW
+		var label := "%s · %d   [C]" % [warning, count]
+		_box(Rect2(146, 61, _text_width(label, 15) + 20, 30), Color(INK, 0.88))
+		_text(Vector2(156, 81), label, 15, tone)
+	if game.virus_death_at >= 0.0:
+		_box(Rect2(190, 19, 138, 32), Color(INK, 0.88))
+		_text(Vector2(200, 41), "Вирус   [C]", 16, RED)
 	var watch: String = game.watch_readout()
 	if not watch.is_empty():
 		var width := _text_width(watch, 19) + 24.0
@@ -187,8 +316,8 @@ func _hud_toolbar(page: int, mouse: Vector2) -> void:
 		_text(Vector2(strip.end.x - width + 8, strip.position.y - 13), tooltip, 14, PAPER)
 
 
-func _hud_icon(center: Vector2, page: int, tone: Color) -> void:
-	canvas.draw_set_transform(center)
+func _hud_icon(center: Vector2, page: int, tone: Color, scale_factor := 1.0) -> void:
+	canvas.draw_set_transform(center, 0, Vector2.ONE * scale_factor)
 	match page:
 		Inventory.Page.CHARACTER:
 			canvas.draw_arc(Vector2(0, -5), 3.4, 0.0, TAU, 20, tone, 1.7, true)
@@ -264,25 +393,34 @@ func _need_icon(center: Vector2, level: int, water: bool) -> void:
 		canvas.draw_circle(dot, 1.6, tone, true, -1.0, true)
 
 
-func render_world(game, layer: Node2D) -> void:
+func render_terrain(game, layer: Node2D) -> void:
 	canvas = layer
 	var visible := Rect2(game.camera_origin, game.VIEW_AREA.size).grow(25)
-	var tile := GRASS.get_size()
+	var tile := GRASS.get_size() * 2.0
 	var start := (visible.position / tile).floor() * tile
 	var end := (visible.end / tile).ceil() * tile
-	_surface(GRASS, Rect2(start, end - start), Color("#a8aba3"))
+	_surface(GRASS, Rect2(start, end - start), Color("#c4c5aa"))
 	game.landscape.draw_ground(canvas, visible)
 	if visible.intersects(game.SETTLEMENT_AREA):
-		_surface(GRASS, game.SETTLEMENT_AREA, Color("#a8aba3"))
 		_block_ground(game, visible)
 		if game.settings.values.details:
-			_street_detail()
+			_street_detail(game, visible)
 		for path: Rect2 in game.property_walkways:
 			if visible.intersects(path):
 				_surface(TILES, path, Color("#a6a49a"))
 		for driveway: Rect2 in game.garage_driveways:
 			if visible.intersects(driveway):
 				_surface(ASPHALT, driveway, Color("#a3aaa7"))
+
+
+func render_world(game, layer: Node2D) -> void:
+	canvas = layer
+	var visible := Rect2(game.camera_origin, game.VIEW_AREA.size).grow(25)
+	var phase := inverse_lerp(game.MORNING_HOUR, game.NIGHT_HOUR, game._hour_of_day())
+	shadow_vector = Vector2(1.35 * cos(phase * PI), 0.62)
+	sunlight = (1.0 - game.night_darkness()) * (1.0 - game.weather.clouds * 0.88)
+	game.landscape.shadow_vector = shadow_vector
+	game.landscape.sunlight = sunlight
 	_weather(game, visible)
 	game.landscape.draw_plants(canvas, visible, game.player_position, false, game.chop_tree, game.chop_shake())
 	for i in range(game.house_bounds.size()):
@@ -306,6 +444,14 @@ func render_world(game, layer: Node2D) -> void:
 			_surface(TILES, shop, Color("#aaa99a") if i == 0 else Color("#8f9188"))
 			_shop_emblem(Vector2(shop.get_center().x, shop.position.y - 21), i == 0)
 
+	if game.settings.values.details:
+		for wall: Rect2 in game.walls:
+			if visible.intersects(wall):
+				canvas.draw_style_box(contact, wall.grow(-1.0))
+		if sunlight > 0.02:
+			for opening in game.openings:
+				if opening.is_window and not opening.curtained and visible.grow(130).intersects(opening.rect):
+					_window_light(game, opening)
 	_draw_blood_stains(game.blood_stains, visible.grow(4))
 	for ground in game.ground_items:
 		if ground.stack == game.saw_target and ground.stack.quantity == 1:
@@ -329,10 +475,10 @@ func render_world(game, layer: Node2D) -> void:
 			_storage_fixture(fixture, fixture == game.nearby)
 	for source in game.water_sources:
 		if visible.intersects(source.rect):
-			_water_fixture(source.rect, source.kind, source == game.nearby, game)
+			_water_fixture(source.rect, source.kind, source == game.nearby or (game.water_menu != null and source == game.water_menu.source), game)
 	for stove in game.stoves:
 		if visible.intersects(stove.rect):
-			_stove(stove.rect, stove == game.nearby, stove == game.cook_stove and game.cook_duration > 0.0)
+			_stove(stove.rect, stove == game.nearby, stove == game.cook_stove and game.cook_duration > 0.0 and not game.cook_cutting, game.player_position)
 	for wall in game.walls:
 		if visible.intersects(wall):
 			_wall(wall)
@@ -351,6 +497,9 @@ func render_world(game, layer: Node2D) -> void:
 			_light_switch(room.rect, room.lit, room == game.nearby)
 	var body_view := visible.grow(32.0)
 	for zombie in game.zombies:
+		if zombie == game.fallen_player and game.fall_time < game.FALL_SECONDS:
+			_player_fall(zombie, game.fall_time / game.FALL_SECONDS)
+			continue
 		if zombie.health > 0 and zombie.prone_left <= 0.0 and zombie.fall_left <= 0.0 and zombie.rise_left <= 0.0:
 			continue
 		if not body_view.has_point(zombie.position) or not game.player_can_see(zombie.position):
@@ -362,7 +511,7 @@ func render_world(game, layer: Node2D) -> void:
 			_falling_zombie(zombie, zombie.rise_left / game.ZOMBIE_RISE_TIME, true)
 			continue
 		var ground_tint := Color("#f4ad96") if zombie.health > 0 and zombie.hit_flash > 0.0 else Color.WHITE
-		_actor(zombie.position, zombie.facing, 0.0, ZOMBIE_BODY, Vector2(50, 25), ground_tint, true, zombie.visible_outfit(), zombie.visible_shoes())
+		_actor(zombie.position, zombie.facing, 0.0, ZOMBIE_BODY, Vector2(50, 25), ground_tint, true, zombie.visible_outfit())
 		if zombie.has_loot():
 			var center: Vector2 = zombie.position + Vector2(0, -21)
 			_box(Rect2(center - Vector2(3, 3), Vector2(6, 6)), GREEN if zombie == game.nearby else MUTED)
@@ -374,12 +523,12 @@ func render_world(game, layer: Node2D) -> void:
 			continue
 		var tint := Color("#f4ad96") if zombie.hit_flash > 0.0 else Color.WHITE
 		if zombie.climb != null:
-			_climber(zombie.climb, true, tint, zombie.visible_outfit(), zombie.visible_shoes())
+			_climber(zombie.climb, true, tint, zombie.visible_outfit())
 		else:
 			if zombie.shove_left > 0.0:
 				_shove_recoil(zombie, 1.0 - zombie.shove_left / game.SHOVE_RECOIL_TIME, tint)
 			else:
-				_actor(zombie.position, zombie.facing, zombie.stride, ZOMBIE, Vector2(34, 31), tint, false, zombie.visible_outfit(), zombie.visible_shoes())
+				_actor(zombie.position, zombie.facing, zombie.stride, ZOMBIE, Vector2(34, 31), tint, false, zombie.visible_outfit())
 			if zombie.alert > 0.0:
 				canvas.draw_circle(zombie.position + Vector2(0, -24), 2.7, ORANGE, true, -1, true)
 	if game.round_state == game.RoundState.RUNNING:
@@ -392,11 +541,47 @@ func render_world(game, layer: Node2D) -> void:
 		_outline(game.PLAY_AREA, Color("#56605a"))
 
 
+func _window_light(game, opening) -> void:
+	var window: Rect2 = opening.rect
+	var horizontal := window.size.x > window.size.y
+	var axis := Vector2.RIGHT if horizontal else Vector2.DOWN
+	var normal := Vector2.DOWN if horizontal else Vector2.RIGHT
+	var center := window.get_center()
+	if normal.dot(opening.house.get_center() - center) < 0.0:
+		normal = -normal
+	var direction := shadow_vector.normalized()
+	var incidence := direction.dot(normal)
+	if incidence < 0.22:
+		return
+	var width := window.size.dot(axis) - 6.0
+	var start := center + normal * (absf(window.size.dot(normal)) * 0.5 + 0.5)
+	var reach := 86.0 * shadow_vector.length()
+	var inverse := Vector2(1.0 / direction.x if absf(direction.x) > 0.00001 else 1e6, 1.0 / direction.y)
+	var obstacles: Array = game._local_obstacles(Rect2(start, direction * reach).abs().grow(width * 0.5))
+	# Two panes separated by the muntin. Stop each strip at the first solid surface.
+	for side: float in [-1.0, 1.0]:
+		var a := start + axis * side * 1.6
+		var b := start + axis * side * width * 0.5
+		var length := reach
+		for obstacle: Rect2 in obstacles:
+			if obstacle == window:
+				continue
+			length = Lighting.ray_distance(a, inverse, obstacle, length)
+			length = Lighting.ray_distance(b, inverse, obstacle, length)
+			length = Lighting.ray_distance((a + b) * 0.5, inverse, obstacle, length)
+		if length < 1.0:
+			continue
+		var offset := direction * length
+		var light := Color(1.0, 0.87, 0.59, sunlight * incidence * 0.38)
+		var far := Color(light, light.a * (1.0 - length / reach))
+		canvas.draw_polygon(PackedVector2Array([a, b, b + offset, a + offset]), PackedColorArray([light, light, far, far]))
+
+
 func _weather(game, visible: Rect2) -> void:
 	var conditions = game.weather
 	var cloud: float = conditions.clouds
 	var time: float = fposmod(game.world_time, 10000.0)
-	_box(visible, Color(0.08, 0.12, 0.18, 0.24 * cloud))
+	_box(visible, Color(0.08, 0.12, 0.18, 0.15 * cloud))
 	var fog: float = conditions.fog
 	if fog > 0.01:
 		_box(visible, Color(0.72, 0.78, 0.78, fog * 0.19))
@@ -408,28 +593,34 @@ func _weather(game, visible: Rect2) -> void:
 	var rain: float = conditions.rain
 	var snow: float = conditions.snow
 	var wind: float = conditions.wind
+	var gust := wind * (0.72 * sin(time * 0.83) + 0.27 * sin(time * 1.93))
 	var details: bool = game.settings.values.details
 	if rain > 0.01:
-		_box(visible, Color(0.07, 0.11, 0.16, rain * 0.12))
-		var drops := PackedVector2Array()
-		var count := roundi((215.0 if details else 125.0) * rain)
-		for i in range(count):
-			var origin := weather_offsets[i] * visible.size
-			var x := fposmod(origin.x + time * wind * 4.0, visible.size.x)
-			var y := fposmod(origin.y + time * (410.0 + 37.0 * (i % 5)), visible.size.y)
-			var point := visible.position + Vector2(x, y)
-			drops.append(point - Vector2(wind * 0.23, 13.0 + i % 5))
-			drops.append(point)
-		if not drops.is_empty():
-			canvas.draw_multiline(drops, Color(0.73, 0.83, 0.89, 0.36 + 0.17 * rain), 1.1, true)
+		_box(visible, Color(0.07, 0.11, 0.16, rain * 0.08))
+		var count := roundi((390.0 if details else 192.0) * rain)
+		for depth in range(3):
+			var drops := PackedVector2Array()
+			for i in range(depth, count, 3):
+				var seed_point := weather_offsets[i]
+				var velocity := Vector2(wind * 3.2, 440.0 + seed_point.y * 130.0) * (0.78 + depth * 0.29)
+				var drift := velocity * time + Vector2(gust, 0.0)
+				var point := visible.position + (seed_point * visible.size + drift - visible.position).posmodv(visible.size)
+				drops.append(point - (velocity + Vector2(wind * cos(time * 0.83), 0.0)) * (0.017 + 0.009 * seed_point.x))
+				drops.append(point)
+			if not drops.is_empty():
+				canvas.draw_multiline(drops, Color(0.76, 0.85, 0.92, 0.16 + 0.105 * depth + rain * 0.08), 0.65 + depth * 0.27, true)
 	if snow > 0.01:
-		var count := roundi((155.0 if details else 90.0) * snow)
+		var count := roundi((340.0 if details else 150.0) * snow)
 		for i in range(count):
-			var origin := weather_offsets[i] * visible.size
-			var x := fposmod(origin.x + wind * time + sin(time * 1.1 + i) * 14.0, visible.size.x)
-			var y := fposmod(origin.y + time * (33.0 + 8.0 * (i % 4)), visible.size.y)
-			var radius := 0.9 + (i % 4) * 0.37
-			canvas.draw_circle(visible.position + Vector2(x, y), radius, Color(0.88, 0.92, 0.94, 0.74), true, -1.0, true)
+			var seed_point := weather_offsets[i]
+			var depth := 0.5 + seed_point.x * 0.95
+			var phase := time * (0.7 + seed_point.y) + i
+			var drift := Vector2(wind * time + gust + sin(phase) * 15.0, time * (37.0 + 10.0 * seed_point.y) + cos(phase) * 4.0)
+			var point := visible.position + (seed_point * visible.size + drift * depth - visible.position).posmodv(visible.size)
+			var radius := depth * (1.2 + 0.28 * sin(phase * 2.0))
+			if details and depth > 1.12:
+				canvas.draw_texture_rect(fog_texture, Rect2(point - Vector2.ONE * 4.0, Vector2(8, 8)), false, Color(0.9, 0.94, 1.0, 0.28))
+			canvas.draw_circle(point, radius, Color(0.94, 0.97, 1.0, 0.28 + depth * 0.43), true, -1.0, true)
 
 
 func _draw_blood_stains(stains: PackedVector4Array, visible: Rect2) -> void:
@@ -493,21 +684,51 @@ func _planter(rect: Rect2) -> void:
 		canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _street_detail() -> void:
-	for center in [Vector2(259, 195), Vector2(289, 257), Vector2(315, 533), Vector2(820, 470),
-		Vector2(445, 620), Vector2(580, 678), Vector2(329, 691), Vector2(813, 292),
-		Vector2(1011, 685), Vector2(1174, 1033), Vector2(1489, 992), Vector2(1331, 440)]:
-		canvas.draw_texture_rect(shadow, Rect2(center - Vector2(22, 11), Vector2(44, 22)), false, Color(1, 1, 1, 0.24))
+func _street_detail(game, visible: Rect2) -> void:
+	# Seed each short stretch independently so road damage stays put as the camera moves.
+	var random := RandomNumberGenerator.new()
+	for road: Rect2 in game.settlement_roads:
+		var area := road.intersection(visible.grow(60.0))
+		if not area.has_area():
+			continue
+		var along := Vector2.RIGHT if road.size.x > road.size.y else Vector2.DOWN
+		var across := Vector2(along.y, along.x)
+		var width := road.size.dot(across)
+		for i in range(floori(area.position.dot(along) / 112), ceili(area.end.dot(along) / 112)):
+			random.seed = hash(Vector2i(road.position) + Vector2i(along) * i)
+			var start := along * (i * 112 + random.randf_range(28, 84)) + across * road.position.dot(across)
+			if not road.has_point(start + across):
+				continue
+			var center := start + across * random.randf_range(width * 0.24, width * 0.76)
+			var size := Vector2(random.randf_range(34, 78), random.randf_range(26, 62))
+			canvas.draw_texture_rect(shadow, Rect2(center - size * 0.5, size), false, Color(1, 1, 1, 0.24))
+			if random.randf() < 0.52:
+				continue
+			var direction := along.rotated(random.randf_range(-1.3, 1.3))
+			var crack := PackedVector2Array([center])
+			for j in range(9):
+				var point := crack[-1] + direction * random.randf_range(2, 8) + direction.orthogonal() * random.randf_range(-5, 5)
+				if not road.has_point(point):
+					break
+				crack.append(point)
+			if crack.size() > 1:
+				canvas.draw_polyline(crack, Color(0.04, 0.035, 0.03, 0.45), 0.85, true)
+			for j in range(6):
+				var edge := start + along * random.randf_range(-54, 54) + across * (width if j % 2 else 0.0)
+				var radius := random.randf_range(3, 11)
+				canvas.draw_texture_rect(fog_texture, Rect2(edge, Vector2.ZERO).grow(radius), false, Color(0.42, 0.36, 0.22, 0.36))
 
 
 func _wall(rect: Rect2) -> void:
-	_box(Rect2(rect.position + Vector2(3, 4), rect.size), Color(0.08, 0.09, 0.08, 0.42))
+	_box(Rect2(rect.position + shadow_vector * 7.0, rect.size), Color(0.04, 0.06, 0.08, 0.15 + sunlight * 0.31))
 	_surface(TILES, rect, Color("#777b72"))
-	_surface(TILES, rect.grow(-1.5), Color("#a3a49b"))
+	_surface(TILES, rect.grow(-1.5), Color("#b9b6a8"))
+	_line(rect.position, Vector2(rect.end.x, rect.position.y), Color(0.96, 0.88, 0.71, 0.34), 1.1)
+	_line(Vector2(rect.position.x, rect.end.y), rect.end, Color(0.08, 0.07, 0.06, 0.68), 1.8)
 
 
 func _fence(rect: Rect2) -> void:
-	_box(Rect2(rect.position + Vector2(3, 4), rect.size), Color(INK, 0.36))
+	_box(Rect2(rect.position + shadow_vector * 6.0, rect.size), Color(INK, 0.16 + sunlight * 0.32))
 	_surface(BOARDS, rect, Color("#83735e"))
 	var horizontal := rect.size.x > rect.size.y
 	var axis := Vector2.RIGHT if horizontal else Vector2.DOWN
@@ -768,17 +989,17 @@ func _display_item(stack: Inventory.Stack, point: Vector2, scale_factor: float, 
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _stove(rect: Rect2, highlighted: bool, heating: bool) -> void:
-	_drop_shadow(rect, 0.42)
-	_box(rect, Color("#a7aaa3"))
-	_box(rect.grow(-2.0), Color("#484a46"))
-	for x in [0.28, 0.72]:
-		for y in [0.28, 0.66]:
-			var point := rect.position + rect.size * Vector2(x, y)
-			var radius := rect.size.x * 0.15
-			canvas.draw_circle(point, radius, Color("#242724"))
-			canvas.draw_circle(point, radius - 1.0, Color("#b45f42") if heating and x < 0.5 and y < 0.5 else Color("#666b66"), false, 1.3, true)
-	_line(rect.position + Vector2(3, rect.size.y - 3), rect.end - Vector2(3, 3), Color("#c0c1b7"), 1.9)
+func _nearest_burner(rect: Rect2, player: Vector2) -> Vector2:
+	var offset := player - rect.get_center()
+	return rect.position + rect.size * Vector2(0.26 if offset.x <= 0 else 0.74, 0.39 if offset.y < 0 else 0.74)
+
+
+func _stove(rect: Rect2, highlighted: bool, heating: bool, player: Vector2) -> void:
+	_prop(stove_top, rect)
+	if heating:
+		var burner := _nearest_burner(rect, player)
+		for radius in [0.07, 0.135]:
+			canvas.draw_circle(burner, rect.size.x * radius, Color("#eb7343"), false, 1.2, true)
 	if highlighted:
 		_outline(rect.grow(3), GREEN, 2)
 
@@ -793,37 +1014,19 @@ func _cabinet_top(rect: Rect2) -> void:
 
 func _water_fixture(rect: Rect2, kind: int, highlighted: bool, game) -> void:
 	if kind == game.WaterSource.Kind.TOILET:
-		_drop_shadow(rect.grow(-1), 0.4)
-		canvas.draw_circle(rect.get_center() + Vector2(0, 5), rect.size.x * 0.47, Color("#bfc7bf"), true, -1, true)
-		canvas.draw_circle(rect.get_center() + Vector2(0, 5), rect.size.x * 0.31, Color("#6d8987"), true, -1, true)
-		canvas.draw_circle(rect.get_center() + Vector2(0, 5), rect.size.x * 0.19, Color("#9ebfc0"), true, -1, true)
-		_rounded_fixture(Rect2(rect.position, Vector2(rect.size.x, rect.size.y * 0.32)), Color("#dce0d4"), 3)
+		_prop(toilet, rect)
 	elif kind == game.WaterSource.Kind.BATH:
-		_drop_shadow(rect, 0.45)
-		_rounded_fixture(rect, Color("#d3d9d3"), 7)
-		_rounded_fixture(rect.grow(-5), Color("#899f9b"), 6)
-		_rounded_fixture(rect.grow(-8), Color("#aabdb6"), 5)
-		canvas.draw_circle(Vector2(rect.get_center().x, rect.position.y + 9), 2.5, Color("#626f68"), true, -1, true)
+		_prop(bath, rect)
 	else:
 		_prop(SINK, rect, Color("#c7ccc6"))
 	if highlighted:
 		_outline(rect.grow(3), Color(GREEN, 0.78), 2)
 
 
-func _rounded_fixture(rect: Rect2, tone: Color, radius: int) -> void:
-	var style := StyleBoxFlat.new()
-	style.bg_color = tone
-	style.set_corner_radius_all(radius)
-	canvas.draw_style_box(style, rect)
-
-
 func _rest_furniture(place, highlighted: bool) -> void:
 	var rect: Rect2 = place.rect
 	if place.is_chair:
-		_drop_shadow(rect, 0.45)
-		_rounded_fixture(rect, Color("#685844"), 6)
-		_rounded_fixture(rect.grow(-7), Color("#918063"), 5)
-		_rounded_fixture(Rect2(rect.position + Vector2(4, 2), Vector2(rect.size.x - 8, 8)), Color("#76664d"), 4)
+		_prop(armchair, rect)
 	elif place.back_at_bottom:
 		_drop_shadow(rect, 0.45)
 		canvas.draw_set_transform(rect.get_center(), PI)
@@ -836,30 +1039,33 @@ func _rest_furniture(place, highlighted: bool) -> void:
 
 
 func _actor(position: Vector2, direction: Vector2, stride: float, sprite: Texture2D, size: Vector2,
-		tint := Color.WHITE, lying := false, outfit := Vector4i(-1, -1, 0, 0), footwear := -1) -> void:
+		tint := Color.WHITE, lying := false, outfit: Clothing.Look = null) -> void:
 	var sway := 0.0 if lying else sin(stride)
 	var lifted := Vector2(0.1 * sin(stride * 2.0), 0.8 * sway)
+	if not lying:
+		canvas.draw_set_transform(position + shadow_vector * 12.0, direction.angle())
+		canvas.draw_texture_rect(sprite, Rect2(-size * 0.53, size * 1.06), false, Color(0.04, 0.05, 0.07, 0.13 + sunlight * 0.33))
 	canvas.draw_set_transform(position, direction.angle() + 0.035 * sway)
 	var bounds := Rect2(-size * 0.5, size)
-	_drop_shadow(bounds.grow(2), 0.55)
+	canvas.draw_texture_rect(shadow, bounds.grow(6), false, Color(1, 1, 1, 0.76))
 	if not lying and stride > 0.0:
 		for foot in [-1.0, 1.0]:
 			var step := Vector2(-13 + 2.9 * sway * foot, 4.3 * foot)
 			canvas.draw_texture_rect(shadow, Rect2(step - Vector2(6, 3), Vector2(12, 6)), false, Color(1, 1, 1, 0.74))
-	clothing.draw(canvas, sprite, Rect2(bounds.position + lifted, size), tint, outfit, footwear)
+	clothing.draw(canvas, sprite, Rect2(bounds.position + lifted, size), tint, outfit)
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
 func _player(game) -> void:
 	var position: Vector2 = game.player_position
-	var outfit: Vector4i = game.inventory.outfit()
+	var outfit: Clothing.Look = game.inventory.outfit()
 	if game.sleep_on_ground:
 		_actor(position, game.player_facing, 0.0, SURVIVOR_RESTING, Vector2(54, 22), Color.WHITE, true, outfit)
 		return
 	if game.player_climb != null and game.player_health > 0:
 		_climber(game.player_climb, false, Color.WHITE, outfit)
 		return
-	if game.resting_at != null:
+	if game.resting_at != null and game.gesture.is_empty() and game.clothing_target == null:
 		_resting_player(position, game.resting_at, outfit)
 		return
 	var facing: Vector2 = game.player_facing
@@ -872,6 +1078,9 @@ func _player(game) -> void:
 	if game.player_health == 0:
 		_actor(position, facing, 0.0, SURVIVOR_RESTING, Vector2(54, 22), tint, true, outfit)
 		return
+	if game.cook_duration > 0.0:
+		_cook_pose(game, position, facing, tint, outfit)
+		return
 	if game.saw_target != null:
 		_saw_pose(game, position, facing, tint, outfit)
 		return
@@ -881,7 +1090,24 @@ func _player(game) -> void:
 	if game.unarmed_left > 0.0 and not game.stomping:
 		_shove_pose(game, position, facing, tint, outfit)
 		return
-	_actor(position, facing, game.player_stride, SURVIVOR, Vector2(31, 32), tint, false, outfit)
+	if game.clothing_target != null or game.washing != null or not game.gesture.is_empty() and game.attack_left <= 0 and game.unarmed_left <= 0:
+		_hand_pose(game, position, facing, tint, outfit)
+		return
+	var size := Vector2(31, 32)
+	if game.player_stride > 0 and game.limp:
+		var phase: float = game.player_stride
+		var load_leg := maxf(0, sin(phase))
+		canvas.draw_set_transform(position, facing.angle())
+		_draw_boot(Vector2(-14 + 5 * sin(phase), -5), Color("#292924"))
+		_draw_boot(Vector2(-14 - 1.6 * sin(phase), 6), Color("#37332c"))
+		canvas.draw_set_transform(Vector2.ZERO)
+		position += Vector2(-2.4 * load_leg, -3.2 * load_leg).rotated(facing.angle())
+		facing = facing.rotated(-0.13 * load_leg)
+	elif game.idle_seconds > 0.0:
+		var inhale := 0.5 - 0.5 * cos(TAU * game.idle_seconds / 4.2)
+		size += Vector2(0.8, 1.7) * inhale
+		position += facing * (0.8 * inhale)
+	_actor(position, facing, game.player_stride, SURVIVOR, size, tint, false, outfit)
 	if game.unarmed_left > 0.0:
 		_stomp_pose(game, position, facing)
 	var angle := facing.angle() - 0.24
@@ -899,7 +1125,149 @@ func _player(game) -> void:
 		canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _chop_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Vector4i) -> void:
+func _player_fall(body, t: float) -> void:
+	var buckle := sin(PI * smoothstep(0.0, 0.52, t))
+	var collapse := smoothstep(0.18, 0.73, t)
+	var settle := sin(PI * smoothstep(0.72, 1.0, t))
+	var center: Vector2 = body.position + body.facing * (4.5 * buckle - 2.0 * settle)
+	canvas.draw_set_transform(center, body.facing.angle() + 0.24 * buckle - 0.08 * settle)
+	var size := Vector2(31, 32).lerp(Vector2(50, 25), collapse) + Vector2(-5 * buckle, 2 * settle)
+	var pose := Rect2(-size * 0.5, size)
+	_drop_shadow(pose.grow(2), 0.5)
+	var blend := smoothstep(0.27, 0.64, t)
+	var outfit: Clothing.Look = body.visible_outfit()
+	clothing.draw(canvas, SURVIVOR, pose, Color(Color.WHITE, 1.0 - blend), outfit)
+	clothing.draw(canvas, SURVIVOR_RESTING, pose, Color(Color.WHITE, blend), outfit)
+	canvas.draw_set_transform(Vector2.ZERO)
+
+
+func _hand_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Clothing.Look, zoom := 1.0) -> void:
+	var action: String = game.gesture
+	var elapsed: float = game.gesture_time
+	var t: float = elapsed / game.gesture_duration
+	var part: int = game.gesture_part
+	if game.washing != null:
+		action = "wash"
+		elapsed = game.washing.elapsed
+	elif game.clothing_target != null:
+		action = "tear" if game.clothing_action == Inventory.ItemAction.TEAR else "stitch"
+		elapsed = game.clothing_action_duration - game.clothing_action_left
+	elif not game.gesture_direction.is_zero_approx() and zoom == 1.0:
+		facing = game.gesture_direction
+	var reach := smoothstep(0, 0.26, t) * (1.0 - smoothstep(0.74, 1.0, t))
+	var wave := sin(elapsed * TAU * 2.0)
+	var left := Vector2(10, -7)
+	var right := Vector2(10, 7)
+	var lean := 0.0
+	var cloth := Color("#cabfa5")
+	var wrap_at := Vector2.ZERO
+	canvas.draw_set_transform(position, facing.angle(), Vector2.ONE * zoom)
+	match action:
+		"bite_food", "consume":
+			var lift := reach * (0.88 + 0.12 * wave)
+			right = Vector2(17, 9).lerp(Vector2(7, 1), lift)
+			left = Vector2(13, -7).lerp(Vector2(9, -3), lift)
+			lean = (-1.4 if action == "consume" else 1.4) * lift
+		"wrap":
+			wrap_at = [Vector2(1, 1), Vector2(11, -6), Vector2(-8, 7), Vector2(4, -2), Vector2(7, 0)][part]
+			var support := wrap_at + Vector2(-2, -3)
+			if part == 2:
+				support = Vector2(-5, 2)
+			left = left.lerp(support, reach)
+			right = right.lerp(wrap_at + Vector2.from_angle(t * TAU * 3) * 5, reach)
+			lean = -3.0 * reach if part == 2 else 1.5 * reach
+		"tear", "stitch", "wash":
+			var pull := 0.5 - 0.5 * cos(elapsed * TAU * (1.2 if action == "tear" else 2.1))
+			if action == "tear":
+				left = Vector2(16 - 6 * pull, -4 - 12 * pull)
+				right = Vector2(left.x, -left.y)
+				lean = -2 * pull
+			elif action == "stitch":
+				left = Vector2(14, -4)
+				right = Vector2(14 - 5 * pull, 1 + 12 * pull)
+			else:
+				lean = 2 + 2.5 * wave
+				left = Vector2(17 + 4 * wave, -5)
+				right = Vector2(17 - 4 * wave, 5)
+				cloth = Color("#85a6ac")
+			if game.clothing_target != null and game.clothing_target.product == Inventory.Product.JEANS:
+				cloth = Color("#596e86")
+		"pickup":
+			var bend := sin(PI * smoothstep(0, 0.98, t))
+			lean = bend * 6
+			right += Vector2(13, -5) * bend
+			left += Vector2(3, -4) * bend
+		"search":
+			lean = reach * 4
+			right += Vector2(9 + 4 * wave, -3 + wave * 4) * reach
+			left += Vector2(8 - 4 * wave, 2) * reach
+		"window", "door":
+			lean = 3 * reach
+			var sweep := (t - 0.5) * part * 15
+			right += Vector2(12 - absf(sweep), sweep - 3) * reach
+			if action == "window":
+				left += Vector2(11 - absf(sweep), sweep + 3) * reach
+		"dress":
+			var lower := part == Inventory.LEGS_SLOT or part == Inventory.FOOTWEAR_SLOT
+			var target := Vector2(-12 + 10 * t, 5) if lower else Vector2(8 - 14 * t, 8)
+			lean = -4 * reach if lower else 0.0
+			if part == Inventory.HEAD_SLOT:
+				target = Vector2(5, 3)
+			if part >= Inventory.ACCESSORY_START:
+				target = Vector2(10, -4)
+			right = right.lerp(target, reach)
+			left = left.lerp(Vector2(target.x, -absf(target.y)), reach)
+	var torso := Vector2(lean, sin(game.player_stride) * 0.8)
+	var size := Vector2(31 - absf(lean), 32)
+	_drop_shadow(Rect2(-size * 0.5, size), 0.54)
+	clothing.draw(canvas, SURVIVOR, Rect2(torso - size * 0.5, size), tint, outfit)
+	var skin := Color("#c99f7b") * tint
+	var sleeve := Clothing.shirt_tone(outfit.fabric) * tint if outfit.fabric >= 0 else skin
+	var length: float = Clothing.sleeve_length(outfit)
+	if action in ["tear", "wash", "stitch"]:
+		var edge := right if action != "stitch" else Vector2(14, 5)
+		_line(left, edge, cloth.darkened(0.4), 8)
+		_line(left, edge, cloth, 6)
+		if action == "stitch":
+			_line(edge, right, PAPER, 0.7)
+			_line(right, right + Vector2(3, -4), Color("#bfcbd1"), 1.2)
+		elif action == "wash":
+			for i in range(6):
+				var phase := fposmod(elapsed * 2.0 + i * 0.17, 1.0)
+				canvas.draw_circle(Vector2(17 + phase * 8, sin(i * 7.0) * 10), 1.4 * (1 - phase), Color("#acdbe9"))
+	if action == "dress" and part < Inventory.ACCESSORY_START:
+		var seam := sleeve if part == Inventory.BODY_SLOT else Color("#526882")
+		_line(left, right, seam.darkened(0.35), 4)
+		_line(left, right, seam.lightened(0.12), 2)
+	for side in [-1, 1]:
+		var palm := left if side < 0 else right
+		var shoulder := torso + Vector2(2, 8 * side)
+		var mid := shoulder.lerp(palm, 0.5)
+		var bend := sqrt(maxf(0, 100 - mid.distance_squared_to(palm)))
+		var outward := Vector2(-0.4, 0.92 * side) if palm.x >= shoulder.x else Vector2(-0.1, 0.99 * side)
+		var elbow := mid + outward * minf(7.0, bend)
+		_work_arm(shoulder, elbow, palm, skin, sleeve, length)
+		canvas.draw_circle(elbow, 2.05, sleeve.darkened(0.18) if length == 1 else skin.darkened(0.18))
+		_line(elbow + Vector2(0, -0.7), palm, skin, 1.2)
+		canvas.draw_circle(palm, 2.4, skin, true, -1, true)
+	match action:
+		"consume":
+			_line(right, right + Vector2(7, 2 - 5 * reach), Color("#91b8bb"), 5)
+			_line(right, right + Vector2(7, 2 - 5 * reach), PAPER, 1)
+		"bite_food":
+			var icon := _food_icon_index(part)
+			if icon >= 0:
+				_draw_food_icon(icon, right, 11.0 - 3.0 * t)
+		"wrap":
+			_line(wrap_at, right, PAPER, 2.0)
+			canvas.draw_arc(wrap_at, 4, 0, TAU * t, 18, PAPER, 1.8, true)
+		"pickup":
+			if t > 0.36:
+				canvas.draw_circle(right, 3.0, Color("#b4976c"))
+	canvas.draw_set_transform(Vector2.ZERO)
+
+
+func _chop_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Clothing.Look) -> void:
 	var phase: float = game.chop_stroke_phase()
 	var reach := 1.0 - smoothstep(0.0, 0.30, phase) + smoothstep(0.69, 1.0, phase)
 	var windup := smoothstep(0.11, 0.62, phase) * (1.0 - smoothstep(0.69, 1.0, phase))
@@ -919,9 +1287,9 @@ func _chop_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: V
 	clothing.draw(canvas, SURVIVOR, Rect2(-15.5, -16, 31, 32), tint, outfit)
 	canvas.draw_set_transform(position, facing_angle)
 	var skin := Color("#bb9b79") * tint
-	var sleeve := Clothing.shirt_tone(outfit.x) * tint if outfit.x >= 0 else skin
-	var sleeve_length: float = [1.0, 0.67, 0.36, 0.0][Clothing.wear_stage(outfit.z)]
-	for side: float in [-1.0, 1.0]:
+	var sleeve := Clothing.shirt_tone(outfit.fabric) * tint if outfit.fabric >= 0 else skin
+	var sleeve_length: float = Clothing.sleeve_length(outfit)
+	for side in [-1.0, 1.0]:
 		var shoulder := torso + Vector2(2, side * 8.0)
 		var palm := forward_hand if side < 0.0 else rear_hand
 		var elbow := shoulder.lerp(palm, 0.45) + Vector2(-4.0 * windup, side * (4.5 - reach * 2.0))
@@ -934,7 +1302,72 @@ func _chop_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: V
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _saw_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Vector4i) -> void:
+func _cook_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Clothing.Look) -> void:
+	var elapsed: float = game.cook_duration - game.cook_left
+	var cutting: bool = game.cook_cutting
+	var frying: bool = not game.disinfecting and Cooking.RECIPES[game.cook_recipe][1] == Inventory.Product.PAN
+	var phase := elapsed * 4.8
+	var stroke: float = game.game_audio.knife_stroke(elapsed) if cutting else sin(phase)
+	var torso := Vector2(1.0 + stroke * 1.8, 0)
+	var angle := facing.angle()
+	var stove: Rect2 = game.cook_stove.rect
+	var burner := _nearest_burner(stove, position)
+	var skin := Color("#bb9b79") * tint
+	var sleeve := Clothing.shirt_tone(outfit.fabric) * tint if outfit.fabric >= 0 else skin
+	var length: float = Clothing.sleeve_length(outfit)
+	var brace := Vector2(19, -7)
+	var grip := Vector2(18 + stroke * 4, 7 + cos(phase) * 3)
+	if not cutting:
+		# Cookware stays on the burner even when the player stands back.
+		var pan := burner
+		var handle := pan.direction_to(position + brace.rotated(angle))
+		if frying:
+			_line(pan, pan + handle * 18.0, Color("#342d29"), 4)
+		else:
+			_line(pan - handle * 13.0, pan + handle * 13.0, Color("#484744"), 4)
+		canvas.draw_circle(pan, 11, Color("#a59b86"), true, -1, true)
+		canvas.draw_circle(pan, 9.5, Color("#322c25") if frying else Color("#779494"), true, -1, true)
+		var ingredient := Color("#d39d62") if frying else Color("#ebe1ba")
+		for i in range(5):
+			var point := pan + Vector2.from_angle(i * 2.4 + phase * 0.24) * (2.0 + i)
+			if game.disinfecting:
+				_line(point - Vector2(2, 2), point + Vector2(2, 2), Color("#cecaba"), 3.0)
+			else:
+				canvas.draw_circle(point, 2.6, ingredient, true, -1, true)
+		var tip := pan + Vector2.from_angle(phase) * 5.0
+		var hand := position + grip.rotated(angle)
+		if hand.distance_to(tip) < 34.0:
+			_line(hand, tip, Color("#ae8152"), 2.2)
+			canvas.draw_circle(tip, 2.5, Color("#be976e"), true, -1, true)
+		else:
+			_line(hand, hand + facing * 11.0, Color("#ae8152"), 2.2)
+		for i in range(4):
+			var age := fposmod(elapsed + i * 0.32, 1.28) / 1.28
+			var steam := pan + Vector2(sin(age * 5 + i) * 6, -age * 24)
+			canvas.draw_texture_rect(fog_texture, Rect2(steam, Vector2.ZERO).grow(4 + age * 6), false, Color(1, 0.97, 0.9, 0.42 * (1.0 - age)))
+	canvas.draw_set_transform(position, angle)
+	if cutting:
+		_box(Rect2(15, -11, 18, 22), Color("#795237"))
+		_box(Rect2(16, -10, 16, 20), Color("#b18b61"))
+		for i in range(4):
+			canvas.draw_circle(Vector2(21 + i * 2.7, -3), 2.5, Color("#a54930"), true, -1, true)
+		grip = Vector2(18 + stroke * 7, 9 - stroke * 4)
+		var tip := grip + Vector2(5 - stroke * 4, -14)
+		_line(grip, tip, Color("#44382d"), 4.5)
+		_line(grip, tip, Color("#b4c1c6"), 3.1)
+		_line(grip + Vector2.RIGHT, tip + Vector2.RIGHT, Color("#fcfbef"), 1.0)
+		_line(grip - Vector2(0, 2), grip + Vector2(0, 4), Color("#312923"), 3.5)
+		brace.x += sin(phase) * 1.2
+	_drop_shadow(Rect2(-17, -14, 35, 28), 0.54)
+	clothing.draw(canvas, SURVIVOR, Rect2(Vector2(-15.5, -16) + torso, Vector2(31, 32)), tint, outfit)
+	_work_arm(torso + Vector2(2, -8), Vector2(10 + stroke, -13), brace, skin, sleeve, length)
+	_work_arm(torso + Vector2(2, 8), Vector2(9 + stroke * 3, 14), grip, skin, sleeve, length)
+	for palm: Vector2 in [grip, brace]:
+		canvas.draw_circle(palm, 2.4, skin, true, -1, true)
+	canvas.draw_set_transform(Vector2.ZERO)
+
+
+func _saw_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Clothing.Look) -> void:
 	var elapsed: float = game.saw_duration - game.saw_left
 	var stroke: float = game.game_audio.saw_stroke_position(elapsed)
 	var torso := Vector2(lerpf(-1.5, 3.5, stroke), 0.5)
@@ -949,8 +1382,8 @@ func _saw_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Ve
 	_drop_shadow(Rect2(-17, -14, 35, 28), 0.54)
 	clothing.draw(canvas, SURVIVOR, Rect2(Vector2(-15.5, -16) + torso, Vector2(31, 32)), tint, outfit)
 	var skin := Color("#bb9b79") * tint
-	var sleeve := Clothing.shirt_tone(outfit.x) * tint if outfit.x >= 0 else skin
-	var sleeve_length: float = [1.0, 0.67, 0.36, 0.0][Clothing.wear_stage(outfit.z)]
+	var sleeve := Clothing.shirt_tone(outfit.fabric) * tint if outfit.fabric >= 0 else skin
+	var sleeve_length: float = Clothing.sleeve_length(outfit)
 	_work_arm(torso + Vector2(2, -8), Vector2(14, -12), brace, skin, sleeve, sleeve_length)
 	_work_arm(torso + Vector2(2, 8), Vector2(lerpf(0.0, 11.0, stroke), 11.0), grip, skin, sleeve, sleeve_length)
 	_handsaw(tool, 0.92)
@@ -960,7 +1393,9 @@ func _saw_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Ve
 
 
 func _work_arm(shoulder: Vector2, elbow: Vector2, palm: Vector2, skin: Color, sleeve: Color, sleeve_length: float) -> void:
-	canvas.draw_polyline(PackedVector2Array([shoulder, elbow, palm]), Color(INK, 0.7), 5.3, true)
+	_line(shoulder, elbow, Color(INK, 0.7), 5.3)
+	_line(elbow, palm, Color(INK, 0.7), 4.8)
+	canvas.draw_circle(elbow, 2.6, INK)
 	_line(shoulder, elbow, skin.darkened(0.24), 4.1)
 	_line(elbow, palm, skin.darkened(0.12), 3.6)
 	if sleeve_length > 0.0:
@@ -977,7 +1412,7 @@ func _stomp_pose(game, position: Vector2, facing: Vector2) -> void:
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _shove_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Vector4i) -> void:
+func _shove_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: Clothing.Look) -> void:
 	var t: float = 1.0 - game.unarmed_left / game.unarmed_duration
 	var windup := smoothstep(0.0, 0.17, t) * (1.0 - smoothstep(0.17, game.SHOVE_CONTACT, t))
 	var extension := smoothstep(0.17, game.SHOVE_CONTACT, t) * (1.0 - smoothstep(0.47, 1.0, t))
@@ -992,8 +1427,8 @@ func _shove_pose(game, position: Vector2, facing: Vector2, tint: Color, outfit: 
 		_weapon(game.held_product, torso + Vector2(-7, 12), game.integrity <= game.LOW_INTEGRITY, 0.5)
 	clothing.draw(canvas, SURVIVOR, Rect2(Vector2(-15.5, -16) + torso, Vector2(31, 32)), tint, outfit)
 	var skin := Color("#bb9b79")
-	var sleeve := Clothing.shirt_tone(outfit.x) if outfit.x >= 0 else skin
-	var sleeve_length: float = [1.0, 0.67, 0.36, 0.0][Clothing.wear_stage(outfit.z)]
+	var sleeve := Clothing.shirt_tone(outfit.fabric) if outfit.fabric >= 0 else skin
+	var sleeve_length: float = Clothing.sleeve_length(outfit)
 	var arm_opacity := smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.74, 1.0, t))
 	for side in [-1.0, 1.0]:
 		var shoulder := torso + Vector2(3.0, side * 8.0)
@@ -1021,7 +1456,7 @@ func _shove_recoil(zombie, progress: float, tint: Color) -> void:
 	_drop_shadow(Rect2(-size * 0.5, size), 0.51)
 	_draw_boot(Vector2(-12.0 - 7.0 * stumble, -5.0), Color("#2d3234"))
 	_draw_boot(Vector2(-13.0 + 7.0 * stumble, 6.0), Color("#292e31"))
-	clothing.draw(canvas, ZOMBIE, Rect2(-size * 0.5 + lean, size), tint, zombie.visible_outfit(), zombie.visible_shoes())
+	clothing.draw(canvas, ZOMBIE, Rect2(-size * 0.5 + lean, size), tint, zombie.visible_outfit())
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
@@ -1044,14 +1479,13 @@ func _falling_zombie(zombie, progress: float, rising := false) -> void:
 	canvas.draw_set_transform(position, angle)
 	_drop_shadow(Rect2(-size * 0.5, size).grow(2), lerpf(0.48, 0.55, tip))
 	var pose := Rect2(-size * 0.5 + Vector2(-2.0 * sin(PI * tip), 0), size)
-	var outfit: Vector4i = zombie.visible_outfit()
-	var shoes: int = zombie.visible_shoes()
-	clothing.draw(canvas, ZOMBIE_BODY, pose, Color(1, 1, 1, blend), outfit, shoes)
-	clothing.draw(canvas, ZOMBIE, pose, Color(1, 0.83 + tip * 0.17, 0.8 + tip * 0.2, 1.0 - blend), outfit, shoes)
+	var outfit: Clothing.Look = zombie.visible_outfit()
+	clothing.draw(canvas, ZOMBIE_BODY, pose, Color(1, 1, 1, blend), outfit)
+	clothing.draw(canvas, ZOMBIE, pose, Color(1, 0.83 + tip * 0.17, 0.8 + tip * 0.2, 1.0 - blend), outfit)
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _climber(climb, zombie: bool, tint: Color, outfit: Vector4i, footwear := -1) -> void:
+func _climber(climb, zombie: bool, tint: Color, outfit: Clothing.Look) -> void:
 	var t: float = climb.progress
 	var center: Vector2 = climb.position()
 	var direction: Vector2 = climb.direction
@@ -1074,14 +1508,14 @@ func _climber(climb, zombie: bool, tint: Color, outfit: Vector4i, footwear := -1
 	var pose := Rect2(-size * 0.5, size)
 	if zombie:
 		var low := smoothstep(0.20, 0.93, crossing) * (0.35 if over_fence else 1.0)
-		clothing.draw(canvas, ZOMBIE_BODY, pose, Color(tint, low * 0.94), outfit, footwear)
-		clothing.draw(canvas, ZOMBIE, pose, Color(tint, 1.0 - low * 0.94), outfit, footwear)
+		clothing.draw(canvas, ZOMBIE_BODY, pose, Color(tint, low * 0.94), outfit)
+		clothing.draw(canvas, ZOMBIE, pose, Color(tint, 1.0 - low * 0.94), outfit)
 	else:
 		clothing.draw(canvas, SURVIVOR, pose, tint, outfit)
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _resting_player(position: Vector2, place, outfit: Vector4i) -> void:
+func _resting_player(position: Vector2, place, outfit: Clothing.Look) -> void:
 	if place.is_bed:
 		_actor(position, Vector2.UP, 0.0, SURVIVOR_RESTING, Vector2(57, 23), Color.WHITE, true, outfit)
 	else:
@@ -1141,6 +1575,14 @@ func _cooking_menu(game, mouse: Vector2) -> void:
 	var missing := Cooking.missing(game.inventory, selected, addition)
 	var ready := missing.is_empty()
 	_button(Cooking.START, "Начать готовку" if ready else "Нужно · %s" % missing, ready and Cooking.START.has_point(mouse), ready)
+	var count: int = game.inventory.fabric_to_boil()
+	var water: bool = game.inventory.pack_item_index(Inventory.Product.POT_WATER) >= 0
+	var boil_label := "Прокипятить ткань · %d шт. · %s с" % [count, str(game.SEWING_RULES.boil_seconds).trim_suffix(".0")]
+	if count == 0:
+		boil_label = "Кипячение · нужны тряпки или джинсовая ткань"
+	elif not water:
+		boil_label = "Кипячение · нужна кастрюля с водой"
+	_button(Cooking.BOIL_FABRIC, boil_label, count > 0 and water and Cooking.BOIL_FABRIC.has_point(mouse), false)
 
 
 func _action_progress(label: String, seconds_left: float, duration: float) -> void:
@@ -1171,53 +1613,217 @@ func _player_panel(title: String, mouse: Vector2) -> void:
 	_button(Inventory.CLOSE_BUTTON, "×", Inventory.CLOSE_BUTTON.has_point(mouse), false)
 
 
+func _healing_time(hours: float) -> String:
+	var minutes := maxi(1, ceili(hours * 60.0 - 0.000001))
+	if minutes < 60:
+		return "%d мин" % minutes
+	var suffix := " %d мин" % (minutes % 60) if minutes % 60 else ""
+	return "%d ч" % floori(minutes / 60.0) + suffix
+
+
+func _injury_body(game, wounds: Injuries, mouse: Vector2) -> void:
+	var colors := [Color("#526461"), GREEN, YELLOW, RED]
+	var states := [0, 0, 0, 0, 0]
+	for injury in wounds.active:
+		var state := 3 if injury.dressing == Injuries.NONE else 2 if injury.dressing == Inventory.Fabric.DIRTY or injury.infected else 1
+		states[injury.zone] = maxi(states[injury.zone], state)
+	var hover := Injuries.zone_at(mouse)
+	var tones: Array[Color] = []
+	for zone in range(states.size()):
+		var tone: Color = colors[states[zone]]
+		var selected: bool = game.inventory.page == Inventory.Page.CHARACTER and wounds.selected != null and wounds.selected.zone == zone
+		tones.append(tone.lightened(0.32 if hover == zone else 0.16 if selected else 0.0))
+	canvas.draw_set_transform(Vector2(65, -29), 0, Vector2(0.9, 0.9))
+	canvas.draw_circle(Vector2(178, 267), 20, tones[4], true, -1, true)
+	_line(Vector2(178, 267), Vector2(178, 278), tones[4], 33)
+	_box(Rect2(167, 295, 22, 17), tones[3])
+	canvas.draw_colored_polygon(PackedVector2Array([Vector2(149, 320), Vector2(167, 315), Vector2(189, 315), Vector2(207, 320), Vector2(201, 380), Vector2(205, 400), Vector2(151, 400), Vector2(155, 380)]), tones[0])
+	for side in [-1, 1]:
+		var arm := Vector2(178 + side * 42, 331)
+		var wrist := Vector2(178 + side * 60, 406)
+		_line(arm, wrist, tones[1], 17)
+		canvas.draw_circle(arm, 9, tones[1])
+		canvas.draw_circle(wrist, 9, tones[1])
+		var knee := Vector2(178 + side * 18, 470)
+		var foot := Vector2(178 + side * 22, 542)
+		_line(Vector2(178 + side * 15, 404), knee, tones[2], 24)
+		_line(knee, foot, tones[2], 18)
+		_box(Rect2(foot.x - 12, 540, 24, 12), tones[2])
+	canvas.draw_set_transform(Vector2.ZERO)
+	if hover >= 0:
+		_centered(Vector2(225, 487), game.ZOMBIE_HIT_ZONES[hover][1], 14, PAPER)
+
+
+func _injury_panel(game, mouse: Vector2) -> void:
+	var wounds: Injuries = game.injuries
+	_text(Vector2(390, 220), "Повреждения · %d" % wounds.active.size(), 17, PAPER)
+	for i in range(3):
+		var point := Vector2(610 + i * 171, 215)
+		canvas.draw_circle(point, 5, [RED, YELLOW, GREEN][i])
+		_text(point + Vector2(12, 5), ["Без повязки", "Смена / инфекция", "Перевязано"][i], 14, MUTED)
+	if game.virus_death_at >= 0.0:
+		var hours := maxi(1, ceili((game.virus_death_at - game.world_time) / game.HOUR_DURATION))
+		_text(Vector2(390, 625), "Смертельный вирус", 16, RED)
+		_text(Vector2(390, 647), "До смерти ~%d д. %d ч." % [floori(hours / 24.0), hours % 24], 15, PAPER)
+		var symptoms := "Усталость ×%.2f   Жажда ×%.2f   Выносливость −%d%%" % [
+			game.virus_fatigue_multiplier(), game.virus_thirst_multiplier(),
+			roundi(100.0 * (1.0 - game.stamina_limit() / game.MAX_STAMINA))]
+		_text(Vector2(720, 647), symptoms.replace(".", ","), 14, ORANGE)
+	if wounds.active.is_empty():
+		_centered(Vector2(748, 395), "Травм нет", 23, GREEN)
+		if game.virus_death_at >= 0.0:
+			_centered(Vector2(748, 429), "Перевязки не останавливают вирус.", 16, RED)
+			return
+		_centered(Vector2(748, 429), "При ранении выберите часть тела и наложите повязку.", 16, MUTED)
+		return
+	_box(Injuries.LIST, INK)
+	for i in range(wounds.scroll, mini(wounds.scroll + Injuries.ROWS, wounds.active.size())):
+		var injury := wounds.active[i]
+		var row := Rect2(Injuries.LIST.position + Vector2(0, (i - wounds.scroll) * Injuries.ROW_HEIGHT), Vector2(Injuries.LIST.size.x, Injuries.ROW_HEIGHT - 2))
+		_box(row, Color("#344b44") if injury == wounds.selected else FAINT if row.has_point(mouse) else PANEL)
+		var state := "Заживает · %d%%" % floori(injury.progress * 100)
+		var tone := GREEN
+		if injury.dressing == Injuries.NONE:
+			state = "Без повязки · кровь"
+			tone = RED
+		elif injury.infected:
+			state = "Инфекция"
+			tone = RED
+		elif injury.dressing == Inventory.Fabric.DIRTY:
+			state = "Грязная повязка"
+			tone = YELLOW
+		_text(row.position + Vector2(12, 23), "%s · %s" % [game.ZOMBIE_HIT_ZONES[injury.zone][1], Injuries.NAMES[injury.kind]], 17, PAPER)
+		_text(row.position + Vector2(12, 47), state, 15, tone)
+		_right(row.end - Vector2(14, 15), "−%d ОЗ" % injury.outstanding(), 14, MUTED)
+	if wounds.active.size() > Injuries.ROWS:
+		_right(Vector2(694, 597), "Колесо мыши · прокрутка", 14, MUTED)
+		var travel := Injuries.LIST.size.y - 34
+		var offset := travel * wounds.scroll / (wounds.active.size() - Injuries.ROWS)
+		_box(Rect2(690, Injuries.LIST.position.y + offset, 4, 34), GREEN)
+	var current := wounds.selected
+	const F = Inventory.Fabric
+	var title := "%s · %s" % [game.ZOMBIE_HIT_ZONES[current.zone][1], Injuries.NAMES[current.kind]]
+	_text(Vector2(720, 266), title, 20, PAPER)
+	_right(Vector2(1106, 266), "%d%%" % floori(current.progress * 100), 16, GREEN)
+	_meter(Rect2(720, 278, 386, 5), current.progress, GREEN)
+	if current.dressing == Injuries.NONE:
+		_text(Vector2(720, 307), "Без повязки · кровотечение −%s ОЗ/ч" % str(wounds.blood_loss_per_hour(current)).trim_suffix(".0"), 16, RED)
+		_text(Vector2(720, 332), "Наложите повязку, чтобы остановить кровь", 15, MUTED)
+	elif current.dressing == F.DIRTY:
+		_text(Vector2(720, 307), "Грязная повязка · заживление остановлено", 16, YELLOW)
+		_text(Vector2(720, 332), "Смените повязку, чтобы продолжить лечение", 15, MUTED)
+	else:
+		var changes := wounds.changes_needed(current)
+		var kind := "Чистая" if current.dressing == F.CLEAN else "Дезинфицированная"
+		var change := "смена через " + _healing_time(wounds.until_change(current)) if changes else "хватит до заживления"
+		_text(Vector2(720, 307), kind + " · " + change, 16, GREEN)
+		_text(Vector2(720, 332), "До заживления ~%s · смен осталось %d" % [_healing_time(wounds.remaining(current, current.dressing)), changes], 15, PAPER)
+	var infection := "Инфекция · −%s ОЗ/ч" % str(wounds.rules.infection_damage).trim_suffix(".0")
+	_text(Vector2(720, 380), infection if current.infected else "Тряпки в рюкзаке", 16, RED if current.infected else MUTED)
+	var counts := [0, 0, 0]
+	for stack in game.inventory.pack:
+		if stack.product == Inventory.Product.RAGS:
+			counts[stack.variant] += stack.quantity
+	for i in range(Injuries.DRESSINGS.size()):
+		var fabric: int = Injuries.DRESSINGS[i]
+		var rect := Injuries.button(i)
+		var enabled: bool = current.can_apply(fabric) and counts[fabric] > 0
+		_box(rect, Color("#344b44") if enabled and rect.has_point(mouse) else FAINT if enabled else INK)
+		_outline(rect, GREEN if enabled and rect.has_point(mouse) else FRAME)
+		_item_icon(Inventory.Stack.new(Inventory.Product.RAGS, 1, fabric), rect.position + Vector2(23, 30))
+		var name: String = ["Чистая", "Грязная", "Дезинфицированная"][fabric]
+		_text(rect.position + Vector2(44, 25), "%s ×%d" % [name, counts[fabric]], 16, PAPER if enabled else MUTED)
+		var info := "Срок %s · заживление за %s" % [_healing_time(wounds.lifetime(fabric)), _healing_time(wounds.remaining(current, fabric))]
+		if fabric == F.DIRTY:
+			info = "Не лечит · риск инфекции %s%%" % str(wounds.rules.infection_chance).trim_suffix(".0")
+		elif fabric == F.DISINFECTED and current.infected:
+			info = "Снимает инфекцию · " + _healing_time(wounds.remaining(current, fabric))
+		if fabric == current.dressing:
+			info = "Повязка наложена"
+		_text(rect.position + Vector2(44, 48), info, 14, YELLOW if enabled and fabric == F.DIRTY else MUTED)
+	_text(Vector2(720, 627), "Срок заживления указан при своевременной смене", 14, MUTED)
+
+
 func _character(game, mouse: Vector2) -> void:
-	_player_panel("Персонаж", mouse)
+	var bag: Inventory = game.inventory
+	var frame := Inventory.CHARACTER_FRAME
+	_box(frame, PANEL)
+	_outline(frame, FRAME)
+	_box(Rect2(frame.position, Vector2(frame.size.x, 3)), GREEN)
+	_box(Rect2(79, 181, 292, 317), INK)
+	_line(Vector2(378, 139), Vector2(378, 645), FRAME)
+	_text(Vector2(92, 168), "Персонаж", 26, PAPER)
+	var temperature: float = game.body_temperature()
+	_right(Vector2(365, 167), ("Тело %.1f °C" % temperature).replace(".", ","), 16, RED if temperature >= 38.0 else ORANGE if temperature >= 37.0 else MUTED)
+	_button(Inventory.CHARACTER_CLOSE, "×", Inventory.CHARACTER_CLOSE.has_point(mouse), false)
+	for i in range(Inventory.CHARACTER_TABS.size()):
+		var tab := Inventory.tab_rect(i)
+		var label: String = Inventory.TAB_NAMES[i]
+		if i == 0 and not game.injuries.active.is_empty():
+			label += " · %d" % game.injuries.active.size()
+		_button(tab, label, tab.has_point(mouse), bag.page == Inventory.CHARACTER_TABS[i])
+	_injury_body(game, game.injuries, mouse)
 	var health: float = float(game.player_health) / game.MAX_HEALTH
 	var stamina: float = game.stamina / game.MAX_STAMINA
-	_character_stat("Здоровье", "%d / %d" % [game.player_health, game.MAX_HEALTH], health, 249, GREEN if health > 0.32 else RED)
-	_character_stat("Голод", "%d%%" % floori(game.hunger), game.hunger * 0.01, 287, YELLOW if game.hunger < 90.0 else RED)
-	_character_stat("Жажда", "%d%%" % floori(game.thirst), game.thirst * 0.01, 325, Color("#81bec9") if game.thirst < 90.0 else RED)
-	_character_stat("Выносливость", "%d / %d" % [floori(game.stamina), game.MAX_STAMINA], stamina, 363, Color("#b6cc86"))
-	_character_stat("Усталость", "%d%%" % floori(game.fatigue), game.fatigue * 0.01, 401, ORANGE if game.fatigue_level() == 2 else YELLOW)
+	_character_stat("Здоровье", "%d / %d" % [game.player_health, game.MAX_HEALTH], health, 518, GREEN if health > 0.32 else RED)
+	_character_stat("Голод", "%d%%" % floori(game.hunger), game.hunger * 0.01, 548, YELLOW if game.hunger < 90.0 else RED)
+	_character_stat("Жажда", "%d%%" % floori(game.thirst), game.thirst * 0.01, 578, Color("#81bec9") if game.thirst < 90.0 else RED)
+	_character_stat("Выносливость", "%d / %d" % [floori(game.stamina), floori(game.stamina_limit())], stamina, 608, Color("#b6cc86"))
+	_character_stat("Усталость", "%d%%" % floori(game.fatigue), game.fatigue * 0.01, 638, ORANGE if game.fatigue_level() == 2 else YELLOW)
+	match bag.page:
+		Inventory.Page.CHARACTER: _injury_panel(game, mouse)
+		Inventory.Page.SKILLS: _skills(game)
+		Inventory.Page.EQUIPMENT: _inventory(game, mouse)
+	_equipment_slots(game, mouse)
+
+
+func _skills(game) -> void:
 	var running = game.running_skill
 	var run_xp: float = running.experience()
-	_character_skill("Бег", running.level, run_xp, running.next_goal(), ("%.2f" % run_xp).replace(".", ","), 447, 268)
+	_character_skill("Бег", running.level, run_xp, running.next_goal(), ("%.2f" % run_xp).replace(".", ","), 226, 390)
 	var movement_speed := ("%.2f" % running.speed_multiplier()).replace(".", ",")
-	_right(Vector2(566, 447), "Скорость ×%s" % movement_speed, 15, MUTED)
+	_right(Vector2(688, 226), "Скорость ×%s" % movement_speed, 15, MUTED)
 	var strength = game.strength_skill
 	var strength_xp: float = strength.experience()
-	_character_skill("Сила", strength.level, strength_xp, strength.next_goal(), ("%.2f" % strength_xp).replace(".", ","), 515, 268)
+	_character_skill("Сила", strength.level, strength_xp, strength.next_goal(), ("%.2f" % strength_xp).replace(".", ","), 316, 390)
 	var reduction := roundi((1.0 - strength.overload_penalty_multiplier()) * 100.0)
-	_right(Vector2(566, 515), "Штраф перегруза −%d%%" % reduction, 15, MUTED)
+	_right(Vector2(688, 316), "Штраф перегруза −%d%%" % reduction, 15, MUTED)
 	var cooking = game.cooking_skill
 	var cooking_xp: float = cooking.experience()
-	_character_skill("Кулинария", cooking.level, cooking_xp, cooking.next_goal(), ("%.2f" % cooking_xp).replace(".", ","), 583, 268)
+	_character_skill("Кулинария", cooking.level, cooking_xp, cooking.next_goal(), ("%.2f" % cooking_xp).replace(".", ","), 406, 390)
 	var cooking_speed := ("%.2f" % cooking.speed_multiplier()).replace(".", ",")
-	_right(Vector2(566, 583), "Скорость готовки ×%s" % cooking_speed, 15, MUTED)
-	_line(Vector2(609, 230), Vector2(609, 618), FRAME)
+	_right(Vector2(688, 406), "Скорость готовки ×%s" % cooking_speed, 15, MUTED)
+	var medicine = game.medicine_skill
+	var medicine_xp: float = medicine.experience()
+	_character_skill("Медицина", medicine.level, medicine_xp, medicine.next_goal(), ("%.2f" % medicine_xp).replace(".", ","), 496, 390)
+	var healing := ("%.2f" % medicine.healing_multiplier()).replace(".", ",")
+	_right(Vector2(688, 496), "Заживление ×%s" % healing, 15, MUTED)
+	if medicine.next_goal() > 0:
+		var reward := ("%.3f" % medicine.experience_per_dressing()).trim_suffix("0").replace(".", ",")
+		_text(Vector2(390, 572), "+%s опыта за перевязку" % reward, 15, MUTED)
+	_line(Vector2(743, 230), Vector2(743, 618), FRAME)
 	var blunt = game.blunt_skill
-	_character_skill("Обращение с дробящим оружием", blunt.level, blunt.points, blunt.next_goal(), str(blunt.points), 255)
+	_character_skill("Обращение с дробящим оружием", blunt.level, blunt.points, blunt.next_goal(), str(blunt.points), 226)
 	var edged = game.edged_skill
-	_character_skill("Обращение с рубящим оружием", edged.level, edged.points, edged.next_goal(), str(edged.points), 340)
+	_character_skill("Обращение с рубящим оружием", edged.level, edged.points, edged.next_goal(), str(edged.points), 316)
 	var sewing = game.sewing_skill
 	var xp: float = sewing.experience()
-	_character_skill("Шитьё", sewing.level, xp, sewing.next_goal(), ("%.2f" % xp).replace(".", ","), 425)
-	_text(Vector2(634, 497), "Средний ремонт +%d п. п." % sewing.mean_repair(), 15, MUTED)
+	_character_skill("Шитьё", sewing.level, xp, sewing.next_goal(), ("%.2f" % xp).replace(".", ","), 406)
+	_text(Vector2(786, 482), "Средний ремонт +%d п. п." % sewing.mean_repair(), 15, MUTED)
 	if sewing.next_goal() > 0:
 		var award := ("%.2f" % sewing.experience_per_repair()).replace(".", ",")
-		_right(Vector2(932, 497), "+%s опыта" % award, 15, MUTED)
+		_right(Vector2(1084, 503), "+%s опыта" % award, 15, MUTED)
 	var woodworking = game.woodworking_skill
 	xp = woodworking.experience()
-	_character_skill("Деревообработка", woodworking.level, xp, woodworking.next_goal(), ("%.2f" % xp).replace(".", ","), 532)
+	_character_skill("Деревообработка", woodworking.level, xp, woodworking.next_goal(), ("%.2f" % xp).replace(".", ","), 527)
 	var speed := ("%.2f" % woodworking.speed_multiplier()).replace(".", ",")
-	_text(Vector2(634, 603), "Рубка и распил ×%s" % speed, 15, MUTED)
+	_text(Vector2(786, 603), "Рубка и распил ×%s" % speed, 15, MUTED)
 	if woodworking.next_goal() > 0:
 		var award := ("%.2f" % woodworking.experience_per_decimeter()).replace(".", ",")
-		_right(Vector2(932, 603), "+%s опыта за 10 см" % award, 15, MUTED)
+		_right(Vector2(1084, 630), "+%s опыта за 10 см" % award, 15, MUTED)
 
 
-func _character_skill(label: String, level: int, points: float, goal: int, points_text: String, y: float, left := 634.0) -> void:
+func _character_skill(label: String, level: int, points: float, goal: int, points_text: String, y: float, left := 786.0) -> void:
 	_text(Vector2(left, y), label, 17, PAPER)
 	_text(Vector2(left, y + 30), "Уровень %d / %d" % [level, SkillLevels.MAX_LEVEL], 15, MUTED)
 	var progress := "%s / %d" % [points_text, goal] if goal > 0 else "Максимум"
@@ -1226,25 +1832,25 @@ func _character_skill(label: String, level: int, points: float, goal: int, point
 
 
 func _character_stat(label: String, value: String, fraction: float, y: float, tone: Color) -> void:
-	_text(Vector2(268, y), label, 17, PAPER)
-	_right(Vector2(584, y), value, 17, PAPER)
-	_meter(Rect2(268, y + 13, 316, 9), clampf(fraction, 0.0, 1.0), tone)
+	_text(Vector2(92, y), label, 15, PAPER)
+	_right(Vector2(358, y), value, 15, PAPER)
+	_meter(Rect2(92, y + 6, 266, 5), clampf(fraction, 0.0, 1.0), tone)
 
 
 func _inventory(game, mouse: Vector2) -> void:
 	var bag = game.inventory
 	var equipment_open: bool = bag.page == Inventory.Page.EQUIPMENT
-	_player_panel("Экипировка" if equipment_open else "Инвентарь", mouse)
+	if not equipment_open:
+		_player_panel("Инвентарь", mouse)
 	var pack_rect: Rect2 = bag.list_rect(Inventory.Side.PACK)
 	if equipment_open:
-		_text(Vector2(268, 229), "Надето", 16, MUTED)
-		_equipment_rows(game, mouse)
+		_text(Vector2(390, 204), "Перетащите вещь в слот. Чтобы сменить оружие, перетащите новое в руки.", 15, MUTED)
 		if bag.has_watch(true):
 			_button(Inventory.ALARM_BUTTON, game.alarm_button_label(), Inventory.ALARM_BUTTON.has_point(mouse), false)
 		if Inventory.is_weapon(game.held_product):
 			var integrity: int = roundi(game.integrity * 10000.0 / game.MAX_INTEGRITY)
 			var wear: int = roundi(game.weapon_skill().wear_per_hit(game.WEAPON_RULES) * 10000.0 / game.MAX_INTEGRITY)
-			_text(Vector2(268, 631), "Прочность %s   ·   Износ %s" % [_percent(integrity), _percent(wear)], 14, MUTED)
+			_text(Vector2(390, 637), "%s · %s · износ %s" % [Inventory.item(game.held_product).name, _percent(integrity), _percent(wear)], 14, MUTED)
 	elif not bag.storage_title.is_empty():
 		_text(Vector2(268, 229), _fit_name(bag.storage_title, 16, 158 if bag.storage_capacity > 0 else Inventory.LEFT_LIST.size.x), 16, MUTED)
 		if bag.storage_capacity > 0:
@@ -1263,7 +1869,7 @@ func _inventory(game, mouse: Vector2) -> void:
 	_inventory_scrollbar(pack_rect, bag.pack.size(), bag.pack_scroll)
 	var selected = bag.stack_at(mouse)
 	if selected != null:
-		_item_details(selected, pack_rect.position.x, pack_rect.size.x)
+		_item_details(selected, pack_rect.position.x, pack_rect.size.x, game.injuries)
 	var carried = bag.dragged_stack()
 	if carried != null:
 		var ghost := Rect2(mouse + Vector2(12, 12), Vector2(158, 38))
@@ -1281,14 +1887,23 @@ func _inventory_scrollbar(rect: Rect2, count: int, offset: int) -> void:
 		_box(Rect2(rect.end.x - 4, rect.position.y + travel, 4, thumb_height), GREEN.darkened(0.31))
 
 
-func _item_details(stack, left: float, width: float) -> void:
+func _protection_label(injuries: Injuries, stack: Inventory.Stack) -> String:
+	var chances := injuries.protection(stack)
+	var values := PackedStringArray()
+	for i in range(Injuries.NAMES.size()):
+		var percent := ("%.2f" % (chances[i] / 100.0)).trim_suffix("0").trim_suffix("0").trim_suffix(".")
+		values.append(Injuries.NAMES[i] + " " + percent.replace(".", ",") + "%")
+	return " · ".join(values)
+
+
+func _item_details(stack, left: float, width: float, injuries: Injuries) -> void:
 	var item := Inventory.item(stack.product)
 	if Inventory.is_food(stack.product):
 		if Inventory.needs_cooking(stack.product):
 			_text(Vector2(left, 576), "Сырой продукт · требуется приготовление", 14, MUTED)
 		else:
 			var effects := Inventory.food_effects(stack)
-			_text(Vector2(left, 576), "Голод −%d%%   ·   Жажда −%d%%" % [effects.x, effects.y], 14, GREEN)
+			_text(Vector2(left, 576), "Голод −%s%%   ·   Жажда −%s%%" % [str(effects.x).replace(".", ","), str(effects.y).replace(".", ",")], 14, GREEN)
 		if Inventory.is_sealed_bottle(stack):
 			var tool := "открывашка" if stack.product == Inventory.Product.BEER else "штопор"
 			_text(Vector2(left, 603), "Для открытия нужен инструмент · %s" % tool, 14, MUTED)
@@ -1307,14 +1922,25 @@ func _item_details(stack, left: float, width: float) -> void:
 		_text(Vector2(left, 603), "Перетащи в слот аксессуара", 14, MUTED)
 	elif Inventory.is_footwear(stack.product):
 		_text(Vector2(left, 576), "Урон по лежащему зомби +%d%%" % item.stomp_bonus, 14, GREEN)
+		_text(Vector2(left, 603), "Загрязнение %d%%" % stack.dirt, 14, YELLOW if stack.dirt else GREEN)
 	elif Inventory.is_clothing(stack.product):
-		_text(Vector2(left, 576), _fit_name(Inventory.display_name(stack), 14, width), 14, GREEN)
-		_text(Vector2(left, 603), "Прочность %d%%" % stack.durability, 14, PAPER)
+		_text(Vector2(left, 574), _fit_name(Inventory.display_name(stack), 14, width), 14, GREEN)
+		_text(Vector2(left, 599), "Прочность %d%%   ·   Загрязнение %d%%" % [stack.durability, stack.dirt], 14, YELLOW if stack.dirt else GREEN)
+		var protection := "Защита · " + _protection_label(injuries, stack)
+		_text(Vector2(left, 619), protection, 13 if _text_width(protection, 14) > width else 14, GREEN)
 	elif Inventory.has_sewing_charge(stack.product):
 		var label := "Прочность" if stack.product == Inventory.Product.NEEDLE else "Остаток ниток в мотке"
 		_text(Vector2(left, 603), "%s · %s" % [label, _sewing_percent(stack.sewing_charge)], 14, PAPER)
-	elif Inventory.is_sewing_supply(stack.product):
-		_text(Vector2(left, 603), "Для ремонта одежды через ПКМ", 14, MUTED)
+	elif Inventory.is_fabric(stack.product):
+		_text(Vector2(left, 576), Inventory.display_name(stack), 14, YELLOW if stack.variant == Inventory.Fabric.DIRTY else GREEN)
+		var hint := "Для ремонта одежды через ПКМ"
+		if stack.variant == Inventory.Fabric.DIRTY:
+			hint = "ПКМ по сантехнике · Постирать"
+		elif stack.variant == Inventory.Fabric.CLEAN:
+			hint = "Для ремонта · на плите можно обеззаразить"
+		if stack.product == Inventory.Product.RAGS:
+			hint = "ПКМ · Перевязки" + ("   ·   Можно постирать" if stack.variant == Inventory.Fabric.DIRTY else "")
+		_text(Vector2(left, 603), hint, 14, MUTED)
 	elif Inventory.is_wood(stack.product):
 		_text(Vector2(left, 576), "%s кг за штуку" % _kilograms(Inventory.unit_weight(stack)), 14, MUTED)
 
@@ -1330,31 +1956,68 @@ func _item_menu(bag, mouse: Vector2, handsaw_ready: bool) -> void:
 	_outline(rect, FRAME)
 
 
-func _equipment_rows(game, mouse: Vector2) -> void:
-	var bag = game.inventory
-	_box(Inventory.LEFT_LIST, INK)
+func _equipment_slots(game, mouse: Vector2) -> void:
+	var bag: Inventory = game.inventory
+	var carried := bag.dragged_stack()
+	var tip := ""
+	var detail := ""
+	var protection := ""
 	for i in range(Inventory.EQUIPMENT_LABELS.size()):
-		var rect: Rect2 = bag.slot_rect(Inventory.Side.EQUIPMENT, i)
+		var rect := bag.slot_rect(Inventory.Side.EQUIPMENT, i)
+		var center := rect.get_center()
 		var hover := rect.has_point(mouse)
-		_box(rect, Color("#263931") if hover else (PANEL if i % 2 == 0 else Color("#1c2625")))
-		_text(rect.position + Vector2(8, 24), Inventory.EQUIPMENT_LABELS[i], 14, MUTED)
-		var stack = bag.equipment[i]
-		var name := "—"
-		if i == Inventory.WEAPON_SLOT:
-			name = "Сломано" if Inventory.is_weapon(game.held_product) and game.integrity <= 0 else Inventory.item(game.held_product).name
-		elif stack != null:
-			name = Inventory.display_name(stack)
-			if Inventory.is_footwear(stack.product):
-				name += " · +%d%%" % Inventory.item(stack.product).stomp_bonus
-		var end := Vector2(rect.end.x - 9, rect.position.y + 24)
-		var name_width := 164.0
-		if stack != null and Inventory.is_clothing(stack.product):
-			var condition := "%d%%" % stack.durability
-			_right(end, condition, 14, MUTED)
-			var gap := _text_width(condition, 14) + 8.0
-			end.x -= gap
-			name_width -= gap
-		_right(end, _fit_name(name, 14, name_width), 14, PAPER)
+		var stack := bag.equipment[i]
+		var held := i == Inventory.WEAPON_SLOT
+		var fits := carried != null and (Inventory.is_hand_item(carried.product) if held else Inventory.fits_slot(carried.product, i))
+		var border := GREEN if fits else PAPER if hover else Color("#65756c") if stack != null or held else FRAME
+		_box(rect, Color("#30433b") if hover or fits else Color("#202c2b"))
+		_outline(rect, border)
+		_centered(Vector2(center.x, rect.end.y + 15), Inventory.EQUIPMENT_LABELS[i], 12, PAPER if hover else MUTED)
+		var condition := -1.0
+		if held and Inventory.is_weapon(game.held_product):
+			condition = float(game.integrity) / game.MAX_INTEGRITY
+			canvas.draw_set_transform(center, -0.72)
+			_weapon(game.held_product, Vector2.ZERO, condition < 0.2, 1.1 if game.held_product == Inventory.Product.AXE else 1.45)
+			canvas.draw_set_transform(Vector2.ZERO)
+		elif stack != null and stack.product == Inventory.Product.SHIRT:
+			_hud_icon(center, Inventory.Page.EQUIPMENT, Clothing.shirt_tone(stack.variant).lightened(0.25), 1.65)
+			condition = stack.durability * 0.01
+		elif stack != null or held:
+			var icon := Inventory.Stack.new(game.held_product, 1) if held else stack
+			canvas.draw_set_transform(center, 0, Vector2.ONE * 1.45)
+			_item_icon(icon, Vector2.ZERO)
+			canvas.draw_set_transform(Vector2.ZERO)
+			if Inventory.is_clothing(icon.product):
+				condition = icon.durability * 0.01
+		else:
+			_line(center - Vector2(7, 0), center + Vector2(7, 0), FRAME, 2)
+			_line(center - Vector2(0, 7), center + Vector2(0, 7), FRAME, 2)
+		if condition >= 0:
+			_meter(Rect2(rect.position.x + 4, rect.end.y - 6, 46, 3), condition, GREEN if condition > 0.3 else RED)
+		if hover and carried == null:
+			tip = Inventory.EQUIPMENT_LABELS[i] + " · "
+			if held:
+				tip += Inventory.item(game.held_product).name
+				if condition >= 0:
+					detail = "Прочность " + _percent(roundi(condition * 10000)) if condition > 0 else "Сломано"
+			elif stack == null:
+				tip += "Пусто"
+			else:
+				tip += Inventory.display_name(stack)
+				if Inventory.is_clothing(stack.product):
+					protection = "Защита · " + _protection_label(game.injuries, stack)
+					detail = "Прочность %d%% · грязь %d%%" % [stack.durability, stack.dirt]
+				elif Inventory.is_footwear(stack.product):
+					detail = "Удар ногой +%d%% · грязь %d%%" % [Inventory.item(stack.product).stomp_bonus, stack.dirt]
+	if not tip.is_empty():
+		var pos := mouse + Vector2(18, 12)
+		var width := maxf(_text_width(tip, 15), maxf(_text_width(detail, 14), _text_width(protection, 14))) + 24
+		var box := Rect2(pos, Vector2(width, 80 if not protection.is_empty() else 36 if detail.is_empty() else 58))
+		_box(box, INK)
+		_outline(box, FRAME)
+		_text(pos + Vector2(12, 23), tip, 15, PAPER)
+		_text(pos + Vector2(12, 45), detail, 14, MUTED)
+		_text(pos + Vector2(12, 67), protection, 14, GREEN)
 
 
 func _item_rows(bag, side: int, items: Array, first: int, mouse: Vector2) -> void:
@@ -1382,7 +2045,16 @@ func _item_rows(bag, side: int, items: Array, first: int, mouse: Vector2) -> voi
 			amount = "%d%% · %s" % [stack.durability, amount]
 		var indent := 8.0 if side == Inventory.Side.STORAGE and bag.nearby_open else 0.0
 		_item_icon(stack, row.position + Vector2(26 + indent, 19))
-		_text(row.position + Vector2(52 + indent, 24), _fit_name(Inventory.display_name(stack), 16, row.size.x - 74 - indent - _text_width(amount, 14)), 16, PAPER)
+		var wearable := Inventory.is_clothing(stack.product) or Inventory.is_footwear(stack.product)
+		var fabric := Inventory.is_fabric(stack.product)
+		var name: String = Inventory.item(stack.product).name if fabric else Inventory.display_name(stack)
+		var label := _fit_name(name, 16, row.size.x - 74 - indent - _text_width(amount, 14))
+		_text(row.position + Vector2(52 + indent, 17 if wearable or fabric else 24), label, 16, PAPER)
+		if wearable:
+			_text(row.position + Vector2(52 + indent, 32), "Загрязнение %d%%" % stack.dirt, 12, YELLOW if stack.dirt else MUTED)
+		elif fabric:
+			var state: String = ["Чисто", "Грязно", "Дезинфицировано"][stack.variant]
+			_text(row.position + Vector2(52 + indent, 32), state, 12, YELLOW if stack.variant == Inventory.Fabric.DIRTY else GREEN)
 		_right(Vector2(row.end.x - 12, row.position.y + 24), amount, 14, MUTED)
 
 
@@ -1473,6 +2145,51 @@ func _handsaw(point: Vector2, scale_factor: float) -> void:
 	_line(point + Vector2(-10, -5) * scale_factor, point + Vector2(-10, 5) * scale_factor, Color("#725343"), 3.0 * scale_factor)
 
 
+func _garment_icon(stack: Inventory.Stack, p: Vector2) -> void:
+	const P := Inventory.Product
+	var tone := Clothing.shirt_tone(stack.variant).lightened(0.1)
+	var dark := tone.darkened(0.48)
+	if stack.product in Inventory.HATS:
+		canvas.draw_arc(p + Vector2(0, 2), 8, PI, TAU, 16, dark, 4, true)
+		canvas.draw_circle(p, 8.6, tone, true, -1, true)
+		if stack.product == P.CAP:
+			_line(p + Vector2(0, -8), p + Vector2(2, 3), dark, 1)
+			_line(p + Vector2(-8, 3), p + Vector2(8, 3), dark, 3)
+			_line(p + Vector2(1, 5), p + Vector2(13, 5), tone.darkened(0.23), 3)
+			canvas.draw_circle(p + Vector2(0, -9), 1.5, tone)
+		else:
+			for x in range(-6, 7, 3):
+				_line(p + Vector2(x * 0.6, -7), p + Vector2(x, 5), dark, 0.8)
+			_box(Rect2(p + Vector2(-10, 3), Vector2(20, 6)), dark)
+			_box(Rect2(p + Vector2(3, 4), Vector2(4, 3)), PAPER)
+		return
+	var short_sleeve := stack.product == P.TSHIRT
+	for side in [-1, 1]:
+		var shoulder := p + Vector2(5 * side, -7)
+		var cuff := p + Vector2(10 * side, -1 if short_sleeve else 9)
+		_line(shoulder, cuff, dark, 6)
+		_line(shoulder, cuff, tone, 4)
+	_box(Rect2(p + Vector2(-7, -9), Vector2(14, 20)), dark)
+	_box(Rect2(p + Vector2(-6, -9), Vector2(12, 18)), tone)
+	canvas.draw_arc(p + Vector2(0, -9), 3.5, 0, PI, 10, dark, 2, true)
+	match stack.product:
+		P.HOODIE:
+			canvas.draw_arc(p + Vector2(0, -7), 5, PI, TAU, 12, dark, 3, true)
+			for x in [-2, 2]:
+				_line(p + Vector2(x, -6), p + Vector2(x, 0), PAPER)
+			_box(Rect2(p + Vector2(-4, 4), Vector2(8, 4)), dark)
+		P.JACKET:
+			_line(p + Vector2(0, -6), p + Vector2(0, 10), INK, 2)
+			for x in [-4, 4]:
+				_line(p + Vector2(x, -9), p + Vector2(0, -2), dark, 2)
+				_box(Rect2(p + Vector2(x - 2, 3), Vector2(4, 3)), dark)
+		P.SWEATER:
+			for y in [-2, 3]:
+				for x in [-4, 0, 4]:
+					_line(p + Vector2(x - 2, y), p + Vector2(x, y + 2), PAPER)
+					_line(p + Vector2(x, y + 2), p + Vector2(x + 2, y), PAPER)
+
+
 func _item_icon(stack: Inventory.Stack, point: Vector2) -> void:
 	const P := Inventory.Product
 	if stack.product == P.FLASHLIGHT:
@@ -1499,7 +2216,7 @@ func _item_icon(stack: Inventory.Stack, point: Vector2) -> void:
 			if ingredient_index >= 0:
 				_draw_food_icon(ingredient_index, point + Vector2(9, 8), 13.0)
 		return
-	if stack.product >= Inventory.Product.POTATO:
+	if stack.product >= P.BOTTLE_OPENER and stack.product <= P.POT_WATER:
 		_utensil_icon(stack, point)
 		return
 	if stack.product == Inventory.Product.HANDSAW:
@@ -1525,6 +2242,17 @@ func _item_icon(stack: Inventory.Stack, point: Vector2) -> void:
 		return
 	if stack.product == Inventory.Product.AXE:
 		_weapon(stack.product, point, stack.variant > 0 and stack.variant < int(Inventory.item(stack.product).durability) / 5.0)
+		return
+	if stack.product in Inventory.WARDROBE_CLOTHES and stack.product != P.BOOTS:
+		_garment_icon(stack, point)
+		return
+	if stack.product == P.BOOTS:
+		_box(Rect2(point + Vector2(-10, -11), Vector2(12, 18)), Color("#73523b"))
+		_box(Rect2(point + Vector2(-11, -12), Vector2(14, 4)), Color("#ab8460"))
+		_line(point + Vector2(-9, 5), point + Vector2(10, 6), Color("#785740"), 8)
+		_line(point + Vector2(-11, 10), point + Vector2(12, 10), Color("#1c1513"), 3)
+		for y in [-6, -3, 0]:
+			_line(point + Vector2(-4, y), point + Vector2(2, y), PAPER, 1)
 		return
 	if stack.product == Inventory.Product.SHIRT:
 		_hud_icon(point, Inventory.Page.EQUIPMENT, Clothing.shirt_tone(stack.variant))
@@ -1558,10 +2286,20 @@ func _item_icon(stack: Inventory.Stack, point: Vector2) -> void:
 					_line(point + Vector2(-7, y), point + Vector2(7, y), Color("#c7a99e"), 1.5)
 			_:
 				var cloth := Color("#718cac") if stack.product == Inventory.Product.DENIM else Color("#bbb49c")
+				if stack.variant == Inventory.Fabric.DIRTY:
+					cloth = cloth.lerp(Color("#67472e"), 0.55)
+				elif stack.variant == Inventory.Fabric.DISINFECTED:
+					cloth = cloth.lightened(0.38)
 				canvas.draw_colored_polygon(PackedVector2Array([
 					point + Vector2(-11, -6), point + Vector2(8, -8), point + Vector2(6, -3),
 					point + Vector2(11, 6), point + Vector2(-7, 8), point + Vector2(-5, 2),
 				]), cloth)
+				if stack.variant == Inventory.Fabric.DIRTY:
+					canvas.draw_circle(point - Vector2(3, 2), 3.1, Color("#513521"), true, -1, true)
+					canvas.draw_circle(point + Vector2(3, 2), 1.8, Color("#69412d"), true, -1, true)
+				elif stack.variant == Inventory.Fabric.DISINFECTED:
+					_line(point - Vector2(4, 0), point + Vector2(4, 0), Color("#19705e"), 2.5)
+					_line(point - Vector2(0, 4), point + Vector2(0, 4), Color("#19705e"), 2.5)
 		return
 	var sprite: Texture2D = ITEM_ICONS.get(stack.product)
 	if sprite == null:
@@ -1663,6 +2401,7 @@ func _end_screen(game) -> void:
 	var lived: int = game.lived_minutes()
 	_centered(Vector2(600, 420), "Прожито · %d д. %d ч. %d мин." % [floori(lived / 1440.0), floori(lived % 1440 / 60.0), lived % 60], 17, PAPER)
 	_centered(Vector2(600, 453), "Убито зомби · %d" % game.zombies_killed, 17, PAPER)
+	_centered(Vector2(600, 480), "Превращение в зомби через %s мин." % str(game.REANIMATION_MINUTES).trim_suffix(".0"), 15, RED)
 	var hovered: bool = game.END_BUTTON.has_point(game.get_local_mouse_position())
 	_button(game.END_BUTTON, "Создать персонажа", hovered, true)
 
@@ -1695,12 +2434,13 @@ func _surface(texture: Texture2D, rect: Rect2, tint: Color) -> void:
 
 
 func _drop_shadow(rect: Rect2, opacity: float) -> void:
-	var shadow_rect := Rect2(rect.position + Vector2(2, 4), rect.size).grow(5)
+	var shadow_rect := Rect2(rect.position + shadow_vector * 5.0, rect.size).grow(9)
 	canvas.draw_texture_rect(shadow, shadow_rect, false, Color(1.0, 1.0, 1.0, opacity))
 
 
 func _prop(texture: Texture2D, rect: Rect2, tint := Color.WHITE) -> void:
-	_drop_shadow(rect, 0.45)
+	_drop_shadow(rect, 0.62)
+	canvas.draw_texture_rect(texture, Rect2(rect.position + shadow_vector * 5.0, rect.size), false, Color(0.05, 0.06, 0.08, 0.21 + sunlight * 0.24))
 	canvas.draw_texture_rect(texture, rect, false, tint)
 
 
