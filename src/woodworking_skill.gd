@@ -11,6 +11,14 @@ func speed_multiplier() -> float:
 	return pow(1.0 + float(_rules.speed_increase_per_level) / 100.0, level - 1)
 
 
+func joinery_time(base_seconds: float) -> float:
+	return base_seconds / pow(1.0 + float(_rules.speed_increase_per_level) / 100.0, maxi(0, level - 2))
+
+
+func record_joinery() -> bool:
+	return add_experience(3.0 * pow(1.0 - float(_rules.xp_reduction_per_level) / 100.0, maxi(0, level - 2)))
+
+
 func cut_time(diameter_decimeters: float) -> float:
 	return diameter_decimeters * float(_rules.seconds_per_decimeter) / speed_multiplier()
 

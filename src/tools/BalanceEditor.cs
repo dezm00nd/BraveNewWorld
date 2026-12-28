@@ -223,7 +223,7 @@ namespace BraveNewWorldTools
             using (Sqlite world = new Sqlite(DataFiles.PathFor(directory, "world"), true))
                 world.AddMissingParameters(DataFiles.PathFor(stockDirectory, "world"), "map.garage_chance");
             AddEffectDefaults(DataFiles.PathFor(directory, "audio"), DataFiles.PathFor(stockDirectory, "audio"),
-                "glass_break", "cloth_tear", "handsaw", "cook_knife", "cook_fry", "weather_rain", "weather_thunder",
+                "glass_break", "cloth_tear", "handsaw", "cook_knife", "cook_fry", "weather_rain", "weather_thunder", "television",
                 "breathe", "wrap", "stitch", "dress", "scuff", "fall", "search", "pickup", "bite_food", "wash");
         }
 
@@ -319,7 +319,7 @@ namespace BraveNewWorldTools
                     "(SELECT value, label FROM stock.parameters WHERE key = 'weapon.door_damage') " +
                     "WHERE key = 'weapon.door_damage' AND CAST(value AS INTEGER) = 1");
                 db.Execute("INSERT OR IGNORE INTO main.parameters SELECT * FROM stock.parameters " +
-                    "WHERE key = 'weapon.type' OR key GLOB 'weapon_axe.*'");
+                    "WHERE key = 'weapon.type' OR key GLOB 'weapon_axe.*' OR key GLOB 'weapon_hammer.*'");
             }
             MigrateCombatStat(DataFiles.PathFor(directory, "balance"), DataFiles.PathFor(stockDirectory, "balance"),
                 "zombie.health", "zombie.health_deviation");
@@ -380,7 +380,7 @@ namespace BraveNewWorldTools
                     "OR key GLOB 'sewing.*' OR key GLOB 'injury.*' OR key = 'zombie.player_reanimation_minutes' " +
                     "OR key GLOB 'storage.*' OR key = 'doors.garage_strength' OR key GLOB 'woodcutting.*' OR key GLOB 'fatigue.*' " +
                     "OR key GLOB 'running.*' OR key GLOB 'strength.*' OR key GLOB 'overload.*' OR key GLOB 'weather.*' OR key GLOB 'cooking.*' " +
-                    "OR key GLOB 'lighting.*' " +
+                    "OR key GLOB 'lighting.*' OR key GLOB 'sadness.*' " +
                     "OR key IN ('player.fence_vault_cost', 'player.vision_degrees')");
                 db.Execute("DELETE FROM main.parameters WHERE key IN ('player.run_speed', 'zombie.shelter_margin', 'sewing.wash_item_seconds')");
             }
@@ -432,8 +432,15 @@ namespace BraveNewWorldTools
                     "OR key GLOB 'item.flashlight.*' OR key GLOB 'item.sheet.*' OR key GLOB 'item.battery.*' " +
                     "OR key GLOB 'item.log.*' OR key GLOB 'item.branch.*' OR key GLOB 'item.long_branch.*' " +
                     "OR key GLOB 'item.board.*' OR key GLOB 'item.handsaw.*' " +
+                    "OR key GLOB 'item.scrap_wood.*' OR key GLOB 'item.nails.*' OR key GLOB 'item.glass.*' " +
+                    "OR key GLOB 'item.door_hinge.*' OR key GLOB 'item.door_handle.*' " +
                     "OR key GLOB 'item.potato.*' OR key GLOB 'item.cabbage.*' OR key GLOB 'item.carrot.*' " +
                     "OR key GLOB 'item.tomato.*' OR key GLOB 'item.cucumber.*' OR key GLOB 'item.chicken.*' " +
+                    "OR key GLOB 'item.apple.*' OR key GLOB 'item.pear.*' " +
+                    "OR key GLOB 'item.pen.*' OR key GLOB 'item.pencil.*' " +
+                    "OR key GLOB 'item.door_guide.*' OR key GLOB 'item.window_guide.*' " +
+                    "OR key GLOB 'item.wood_door.*' OR key GLOB 'item.wood_window.*' " +
+                    "OR key GLOB 'item.medical_alcohol.*' OR key GLOB 'item.book.*' OR key GLOB 'item.fiction.*' OR key GLOB 'item.comic.*' OR key GLOB 'item.vhs.*' " +
                     "OR key GLOB 'item.beef.*' OR key GLOB 'item.pork.*' OR key GLOB 'item.eggs.*' " +
                     "OR key GLOB 'item.beer.*' OR key GLOB 'item.wine.*' " +
                     "OR key GLOB 'item.bottle_opener.*' OR key GLOB 'item.corkscrew.*' OR key GLOB 'item.pot.*' " +
@@ -628,7 +635,7 @@ namespace BraveNewWorldTools
 
     internal sealed class EditorWindow : Form
     {
-        private static readonly string[] ItemSections = { "Продукты", "Аксессуары", "Оружие", "Инструменты", "Одежда", "Швейные принадлежности", "Материалы" };
+        private static readonly string[] ItemSections = { "Продукты", "Аксессуары", "Оружие", "Инструменты", "Канцелярия", "Медицина", "Книги", "Видеокассеты", "Одежда", "Швейные принадлежности", "Материалы" };
         private static readonly string[] ItemColumnOrder = { "name", "type", "grams", "loot_chance", "points_per_hit" };
         private readonly string directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
         private readonly ComboBox database = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 178 };

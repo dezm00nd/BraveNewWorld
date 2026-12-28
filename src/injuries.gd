@@ -6,10 +6,13 @@ const F = Inventory.Fabric
 const NONE := -1
 const NAMES := ["Царапина", "Рана", "Укус"]
 const DRESSINGS := [F.DIRTY, F.CLEAN, F.DISINFECTED]
-const PARTS := [Rect2(196, 258, 58, 76), Rect2(158, 258, 134, 92), Rect2(194, 334, 62, 137), Rect2(204, 236, 42, 22), Rect2(202, 191, 46, 45)]
+const BODY_ORIGIN := Vector2(225, 190)
+const ZONE_PINS := [Vector2(14, 65), Vector2(37, 83), Vector2(17, 166), Vector2(0, 44), Vector2(0, 18)]
 const LIST := Rect2(390, 249, 304, 320)
 const ROW_HEIGHT := 64
 const ROWS := 5
+const ALCOHOL_BUTTON := Rect2(720, 341, 386, 32)
+const REMOVE_BUTTON := Rect2(720, 606, 386, 31)
 
 
 class Injury:
@@ -18,6 +21,7 @@ class Injury:
 	var damage: int
 	var dressing := NONE
 	var infected := false
+	var treated := false
 	var progress := 0.0
 	var age_hours := 0.0
 
@@ -42,6 +46,7 @@ var _hours := PackedFloat64Array([rules.scratch_hours, rules.wound_hours, rules.
 var _bleed := PackedFloat64Array([rules.scratch_bleed, rules.wound_bleed, rules.bite_bleed])
 var _loss := 0.0
 var _medicine: MedicineSkill
+var healing_rate := 1.0
 
 
 func _init(medicine: MedicineSkill) -> void:
@@ -103,13 +108,14 @@ func blood_loss_per_hour(injury: Injury) -> float:
 	return _bleed[injury.kind] if injury.dressing == NONE else 0.0
 
 
-func _healing_speed(dressing: int) -> float:
+func _healing_speed(injury: Injury, dressing: int) -> float:
 	var fabric_bonus := float(rules.disinfected_speed) if dressing == F.DISINFECTED else 1.0
-	return fabric_bonus * _medicine.healing_multiplier()
+	var treatment := 1.0 + float(Inventory.item(Inventory.Product.MEDICAL_ALCOHOL).healing_bonus) / 100.0 if injury.treated else 1.0
+	return fabric_bonus * _medicine.healing_multiplier() * treatment * healing_rate
 
 
 func remaining(injury: Injury, dressing: int) -> float:
-	return _hours[injury.kind] * (1.0 - injury.progress) / _healing_speed(dressing)
+	return _hours[injury.kind] * (1.0 - injury.progress) / _healing_speed(injury, dressing)
 
 
 func lifetime(fabric: int) -> float:
@@ -126,9 +132,22 @@ func changes_needed(injury: Injury) -> int:
 
 
 static func zone_at(point: Vector2) -> int:
-	for zone in range(PARTS.size()):
-		if PARTS[zone].has_point(point):
-			return zone
+	# Mirror both sides of the diagram. Allow a little padding for narrow joints.
+	var p := (point - BODY_ORIGIN).abs()
+	if point.y < BODY_ORIGIN.y:
+		return -1
+	if p.y < 36 and p.x <= 19:
+		return 4
+	if p.y >= 36 and p.y < 51 and p.x <= 18:
+		return 3
+	if p.y >= 48 and p.y <= 159:
+		var arm_x := clampf(32 + (p.y - 65) * 0.24, 32, 53)
+		if p.x >= arm_x - (6 if p.y < 82 else 11) and p.x <= arm_x + 13:
+			return 1
+	if p.y >= 46 and p.y < 139 - p.x * 0.5 and p.x <= 27:
+		return 0
+	if p.y >= 125 and p.y <= 280 and p.x <= 29:
+		return 2
 	return -1
 
 
@@ -151,6 +170,27 @@ func select_zone(zone: int) -> void:
 	scroll = clampi(scroll, maxi(0, index - ROWS + 1), index)
 
 
+func apply_alcohol(bag: Inventory) -> bool:
+	if selected == null or not active.has(selected) or selected.treated:
+		return false
+	var index := bag.pack_item_index(Inventory.Product.MEDICAL_ALCOHOL)
+	if index < 0:
+		return false
+	bag.take_one_from_pack(index)
+	selected.treated = true
+	return true
+
+
+func remove_dirty_dressing(bag: Inventory) -> bool:
+	if selected == null or not active.has(selected) or selected.dressing != F.DIRTY:
+		return false
+	if bag.take_into_pack(Inventory.Stack.new(Inventory.Product.RAGS, 1, F.DIRTY)) != 1:
+		return false
+	selected.dressing = NONE
+	selected.age_hours = 0.0
+	return true
+
+
 func apply_dressing(bag: Inventory, fabric: int, rng: RandomNumberGenerator) -> bool:
 	if selected == null or not active.has(selected) or not selected.can_apply(fabric) or not DRESSINGS.has(fabric):
 		return false
@@ -158,11 +198,15 @@ func apply_dressing(bag: Inventory, fabric: int, rng: RandomNumberGenerator) -> 
 		var stack := bag.pack[i]
 		if stack.product != Inventory.Product.RAGS or stack.variant != fabric:
 			continue
-		bag.take_one_from_pack(i)
+		if selected.dressing == F.DIRTY:
+			# Swap equal weights even if the pack is at its limit.
+			bag.exchange_for_dirty_rag(i)
+		else:
+			bag.take_one_from_pack(i)
 		selected.dressing = fabric
 		selected.age_hours = 0.0
 		if fabric == F.DIRTY:
-			selected.infected = rng.randf() * 100.0 < float(rules.infection_chance)
+			selected.infected = selected.infected or rng.randf() * 100.0 < float(rules.infection_chance)
 		elif fabric == F.DISINFECTED:
 			selected.infected = false
 		return true
@@ -185,7 +229,7 @@ func advance(hours: float) -> int:
 		if injury.dressing == F.DIRTY:
 			continue
 		var before := injury.outstanding()
-		var speed := _healing_speed(injury.dressing)
+		var speed := _healing_speed(injury, injury.dressing)
 		var elapsed := minf(hours, until_change(injury))
 		injury.age_hours += elapsed
 		injury.progress += elapsed * speed / _hours[injury.kind]
@@ -208,7 +252,8 @@ func snapshot() -> Dictionary:
 	var records := []
 	for injury in active:
 		records.append({"zone": injury.zone, "kind": injury.kind, "damage": injury.damage,
-			"dressing": injury.dressing, "infected": injury.infected, "progress": injury.progress, "age_hours": injury.age_hours})
+			"dressing": injury.dressing, "infected": injury.infected, "treated": injury.treated,
+			"progress": injury.progress, "age_hours": injury.age_hours})
 	return {"records": records, "loss": _loss}
 
 
@@ -230,6 +275,7 @@ func restore(data: Variant, zones: int, maximum: int) -> void:
 		var injury := Injury.new(row.zone, row.kind, row.damage)
 		injury.dressing = row.dressing
 		injury.infected = row.get("infected") == true
+		injury.treated = row.get("treated") == true
 		injury.progress = row.progress
 		if injury.dressing in [F.CLEAN, F.DISINFECTED] and row.get("age_hours") is float and is_finite(row.age_hours):
 			injury.age_hours = clampf(row.age_hours, 0.0, lifetime(injury.dressing))

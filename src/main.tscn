@@ -1,4 +1,4 @@
-[gd_scene load_steps=12 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://game.gd" id="1"]
 [ext_resource type="Script" path="res://main_menu.gd" id="2"]
@@ -7,6 +7,7 @@
 [ext_resource type="Script" path="res://watch_alarm.gd" id="5"]
 [ext_resource type="Script" path="res://minimap.gd" id="6"]
 [ext_resource type="Shader" path="res://surface.gdshader" id="7"]
+[ext_resource type="Shader" path="res://sight_fog.gdshader" id="8"]
 
 [sub_resource type="FastNoiseLite" id="ReliefNoise"]
 frequency = 0.036
@@ -22,6 +23,9 @@ shader_parameter/relief = SubResource("Relief")
 
 [sub_resource type="ShaderMaterial" id="NightMaterial"]
 shader = ExtResource("4")
+
+[sub_resource type="ShaderMaterial" id="SightMaterial"]
+shader = ExtResource("8")
 
 [node name="BraveNewWorld" type="Node2D"]
 script = ExtResource("1")
@@ -41,6 +45,20 @@ material = SubResource("SurfaceMaterial")
 
 [node name="World" type="Node2D" parent="MapClip"]
 texture_repeat = 3
+
+[node name="Occlusion" type="SubViewport" parent="."]
+disable_3d = true
+transparent_bg = true
+size = Vector2i(180, 120)
+render_target_update_mode = 0
+
+[node name="SightMask" type="Node2D" parent="Occlusion"]
+
+[node name="SightFog" type="ColorRect" parent="."]
+material = SubResource("SightMaterial")
+offset_right = 1200.0
+offset_bottom = 800.0
+mouse_filter = 2
 
 [node name="NightShade" type="ColorRect" parent="."]
 material = SubResource("NightMaterial")

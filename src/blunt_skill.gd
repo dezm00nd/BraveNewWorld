@@ -1,11 +1,10 @@
-extends RefCounted
+extends "res://fractional_skill.gd"
 
 const ProfileFile = preload("res://profile_file.gd")
-const SkillLevels = preload("res://skill_levels.gd")
 const SAVE_PATH := "user://blunt_skill.cfg"
 
-var level := 1
-var points := 0
+var points: float:
+	get: return experience()
 var generation := 0
 var _save_path: String
 
@@ -23,19 +22,8 @@ static func max_level() -> int:
 	return SkillLevels.MAX_LEVEL
 
 
-func next_goal() -> int:
-	return SkillLevels.next_goal(level)
-
-
 func record_hit(points_per_hit: int) -> bool:
-	if level == SkillLevels.MAX_LEVEL:
-		return false
-	points += points_per_hit
-	if points < next_goal():
-		return false
-	level += 1
-	points = 0
-	return true
+	return add_experience(points_per_hit)
 
 
 func load_progress() -> void:
@@ -52,7 +40,9 @@ func load_progress() -> void:
 func restore_progress(saved_level: Variant, saved_points: Variant) -> void:
 	if saved_level is int and saved_level >= 1 and saved_level <= SkillLevels.MAX_LEVEL:
 		level = saved_level
-	points = clampi(saved_points, 0, next_goal() - 1) if saved_points is int and level < SkillLevels.MAX_LEVEL else 0
+	_experience_units = 0
+	if (saved_points is int or saved_points is float) and saved_points >= 0 and saved_points < next_goal():
+		_experience_units = roundi(saved_points * XP_SCALE)
 
 
 func save_progress() -> Error:
@@ -63,7 +53,6 @@ func reset_progress(new_world := true) -> Error:
 	var next_generation := generation + int(new_world)
 	var saved := ProfileFile.write(_save_path, "skill", {"level": 1, "points": 0, "generation": next_generation})
 	if saved == OK:
-		level = 1
-		points = 0
+		reset()
 		generation = next_generation
 	return saved

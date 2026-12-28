@@ -6,6 +6,8 @@ const FENCE_WIDTH := 6.0
 const WALKWAY_WIDTH := 28.0
 const GATE_WIDTH := 48.0
 const SIDE_WALKWAY_OFFSET := 17.0
+const GARAGE_DEPTH := 192.0
+const GARAGE_SIDE_CLEARANCE := FENCE_WIDTH + 32.0
 
 
 static func generate(slot: Rect2, rng: RandomNumberGenerator) -> Dictionary:
@@ -56,7 +58,8 @@ static func generate(slot: Rect2, rng: RandomNumberGenerator) -> Dictionary:
 		"windows": _world_rects(windows, house, mirrored),
 		"yard": _world_rects(yard, house, mirrored), "storage": _world_rects(counter, house, mirrored),
 		"sink": _world_rect(sink, house, mirrored), "sofa": _world_rect(sofa, house, mirrored),
-		"stove": _world_rect(Rect2(kitchen.position.x, 62, 32, 46), house, mirrored),
+		# Leave a walkable gap below the corner cabinet even in the shortest house.
+		"stove": _world_rect(Rect2(kitchen.position.x, 78, 32, 46), house, mirrored),
 		"sofa_back_at_bottom": true,
 		"bed": _world_rect(bed, house, mirrored),
 		"rooms": service_rooms(house, split, mirrored),
@@ -91,19 +94,21 @@ static func service_rooms(house: Rect2, split: float, mirrored: bool) -> Diction
 		"toilet": _world_rect(Rect2(107, 65, 29, 43), house, mirrored),
 		"bath": _world_rect(Rect2(split - 30, 51, 30, 68), house, mirrored),
 		"living_wardrobe": _world_rect(living_wardrobe, house, mirrored),
+		"tv": _world_rect(Rect2(71, 133, 46, 31), house, mirrored),
 		"armchair": _world_rect(Rect2(100, 238, 42, 38), house, mirrored),
 		"pantry_wardrobe": _world_rect(pantry_wardrobe, house, mirrored) if pantry_wardrobe.has_area() else Rect2(),
 	}
 
 
 static func garage(house: Rect2, expanded: bool, shelf_count: int, west_limit: float) -> Dictionary:
-	var width := 146.0 if expanded else 66.0
+	var width := 156.0 if expanded else 66.0
 	var east := house.position.x - 2.0 * SIDE_WALKWAY_OFFSET
 	var west := minf(maxf(east - width, west_limit), east - 66.0)
 	width = east - west
-	var bounds := Rect2(west, house.position.y + 119.0, width, 150)
+	var bounds := Rect2(west, house.position.y + 119.0, width, GARAGE_DEPTH)
 	var door := Rect2(bounds.position.x + 11.0, bounds.end.y - WALL, width - 22.0, WALL)
-	var window := Rect2(bounds.position + Vector2(0, 52), Vector2(WALL, 53))
+	# Land in the cross-aisle between the parked car and the shutter.
+	var window := Rect2(bounds.position.x, door.position.y - 56, WALL, 53)
 	var walls: Array[Rect2] = []
 	_wall_line(walls, bounds.position, Vector2.RIGHT, width, [])
 	_wall_line(walls, Vector2(bounds.position.x, bounds.end.y - WALL), Vector2.RIGHT, width, [door])

@@ -1,5 +1,6 @@
 extends Node
 
+const Inventory = preload("res://inventory.gd")
 const BUSES := {"player_steps": "PlayerSteps", "zombie_steps": "ZombieSteps", "hits": "Impacts", "music": "Music"}
 # Each stroke pair in handsaw_loop.wav changes direction at 54% of its duration.
 const SAW_STROKE_BOUNDARIES := [0.0, 0.82, 1.58, 2.37, 3.22, 4.02, 4.85]
@@ -16,6 +17,8 @@ var attenuation := GameData.number("audio.attenuation")
 var _players := {}
 var _streams := {}
 var _voices: Array[AudioStreamPlayer2D] = []
+var _weapon_voices: Array[AudioStreamPlayer2D] = []
+var _last_take := {}
 var _vocal_voices: Array[AudioStreamPlayer2D] = []
 var _moan_gain := GameData.number("audio.zombie_moan_gain")
 var _growl_gain := GameData.number("audio.zombie_growl_gain")
@@ -29,6 +32,11 @@ var _tree_chop := AudioStreamPlayer.new()
 var _cooking := AudioStreamPlayer.new()
 var _saw := AudioStreamPlayer.new()
 var _rain := AudioStreamPlayer.new()
+var _television := AudioStreamPlayer.new()
+var _starter := AudioStreamPlayer.new()
+var _idle := AudioStreamPlayer.new()
+var _drive := AudioStreamPlayer.new()
+var _drive_mix := 0.0
 var _thunder := AudioStreamPlayer.new()
 var _last_thunder := -1
 var _saw_output_latency := 0.0
@@ -70,14 +78,21 @@ func _ready() -> void:
 	add_child(_cloth_tear)
 	_hand_work.volume_db = -11.0
 	add_child(_hand_work)
-	_tree_chop.volume_db = -5.0
+	_tree_chop.bus = BUSES.hits
+	_tree_chop.volume_db = -6.0
 	add_child(_tree_chop)
 	_saw.volume_db = -7.0
 	add_child(_saw)
 	add_child(_cooking)
 	add_child(_rain)
+	add_child(_television)
+	for motor in [_starter, _idle, _drive]:
+		motor.bus = BUSES.player_steps
+		add_child(motor)
 	add_child(_thunder)
 	_voices = _make_spatial_voices(GameData.integer("audio.spatial_voices"))
+	# A crowd's footsteps must not consume the voices for the player's swing and contact.
+	_weapon_voices = _make_spatial_voices(8)
 	_vocal_voices = _make_spatial_voices(GameData.integer("audio.zombie_voices"))
 	for i in range(GameData.integer("audio.player_voices")):
 		var step := AudioStreamPlayer.new()
@@ -139,6 +154,77 @@ func set_listener(position: Vector2) -> void:
 	_listener.global_position = position
 
 
+func set_television(audible: bool, meters := 0.0) -> void:
+	if _headless:
+		return
+	if not audible:
+		if _television.playing:
+			_television.stop()
+		return
+	# Keep dialogue audible in the farthest room without drowning out footsteps.
+	_television.volume_db = -15.0 - minf(13.0, meters * 0.85)
+	if not _television.playing:
+		if _television.stream == null:
+			_play_loop(_television, "television")
+		else:
+			_television.play()
+		if _television.stream != null:
+			_television.seek(_rng.randf() * _television.stream.get_length())
+
+
+# Only a successful ignition attempt plays the starter. Approaching a parked
+# vehicle or loading a save goes directly to the running sound.
+func ignition(started: bool) -> void:
+	if _headless:
+		return
+	_starter.stop()
+	if started:
+		_starter.stream = _sample("engine_start")
+		if _starter.stream != null:
+			_starter.volume_db = -5.0
+			_starter.play()
+
+
+func _stop_engine() -> void:
+	_starter.stop()
+	_idle.stop()
+	_drive.stop()
+	_drive_mix = 0.0
+
+
+func set_engine(running: bool, speed: float, volume := 1.0, on_gas := false) -> void:
+	if _headless:
+		return
+	if not running:
+		if _starter.playing or _idle.playing or _drive.playing:
+			_stop_engine()
+		return
+	var distance_db := linear_to_db(maxf(0.0001, volume))
+	var fade := 1.0
+	if _starter.playing:
+		_starter.volume_db = -5.0 + distance_db
+		var remaining := _starter.stream.get_length() - _starter.get_playback_position()
+		fade = smoothstep(0.0, 0.55, 0.55 - remaining)
+	var speed_ratio := clampf(absf(speed) / 18.5, 0.0, 1.0)
+	var delta := get_process_delta_time()
+	_drive_mix = move_toward(_drive_mix, 1.0 if on_gas else 0.0, delta * (4.0 if on_gas else 2.5))
+	_idle.pitch_scale = 1.0 + speed_ratio * 0.48
+	_idle.volume_db = distance_db - 9.0 + linear_to_db(maxf(0.0001, fade * (1.0 - 0.68 * _drive_mix)))
+	if not _idle.playing:
+		_play_loop(_idle, "engine_idle")
+	if _drive_mix <= 0.0:
+		if _drive.playing:
+			_drive.stop()
+		return
+	_drive.pitch_scale = 0.91 + 0.24 * speed_ratio
+	_drive.volume_db = distance_db - 7.0 + linear_to_db(maxf(0.0001, _drive_mix * maxf(fade, 0.35)))
+	if not _drive.playing:
+		# The recording rises through the gears, then holds a sustained note.
+		_play_loop(_drive, "engine_drive", 5.88)
+		if _drive.stream != null and _drive.stream.get_length() > 5.88:
+			_drive.seek(speed_ratio * 5.88)
+
+
 func set_weather(rain: float, sheltered: bool, lightning: int) -> void:
 	if _headless:
 		return
@@ -191,6 +277,64 @@ func play_at(sound: String, position: Vector2, bus := "Impacts", pitch := 1.0, g
 	_play_spatial(_voices, sound, position, bus, pitch, gain)
 
 
+func _next_take(sound: String) -> int:
+	var count: int = _streams[sound].size()
+	if count < 2:
+		return count - 1
+	var index := _rng.randi_range(0, count - 1)
+	if _last_take.has(sound):
+		index = (_last_take[sound] + _rng.randi_range(1, count - 1)) % count
+	_last_take[sound] = index
+	return index
+
+
+func play_weapon_swing(at: Vector2, axe: bool) -> void:
+	var pitch := (0.83 if axe else 1.04) * _rng.randf_range(0.95, 1.05)
+	_play_spatial(_weapon_voices, "swing", at, "Impacts", pitch, -10.0 if axe else -12.0, _next_take("swing"))
+
+
+func play_hammer_hit(at: Vector2, gain := -8.0) -> void:
+	var pitch := _rng.randf_range(0.97, 1.03)
+	_play_spatial(_weapon_voices, "hammer_hit", at, "Impacts", pitch, gain + _rng.randf_range(-1.0, 0.0), _next_take("hammer_hit"))
+
+
+func play_weapon_contact(at: Vector2, product: int, surface: String, broken: bool) -> void:
+	var axe := product == Inventory.Product.AXE
+	var hammer := product == Inventory.Product.HAMMER
+	if hammer and surface == "wood":
+		play_hammer_hit(at, -4.0)
+		if broken:
+			_play_spatial(_weapon_voices, "door_break", at, "Impacts", 0.92, -8.0)
+		return
+	var weapon := "axe_hit" if axe else "hammer_hit" if hammer else "crowbar_hit"
+	var pitch := _rng.randf_range(0.96, 1.04)
+	var gain := _rng.randf_range(-1.0, 0.0)
+	# Soften the recorded stone or timber resonance on softer targets.
+	match surface:
+		"body":
+			_play_spatial(_weapon_voices, "fall", at, "Impacts", pitch, gain - 1.0, 0, 0.134)
+			_play_spatial(_weapon_voices, "impact", at, "Impacts", pitch * 0.88, gain - 8.0, 1)
+			gain -= 9.0 if axe else 13.0
+			pitch *= 0.81
+		"wood":
+			_play_spatial(_weapon_voices, "door_close", at, "Impacts", pitch * 0.85, gain - 9.0)
+			if broken:
+				_play_spatial(_weapon_voices, "door_break", at, "Impacts", pitch * 0.89, gain - 7.0)
+			gain -= 5.0 if axe else 8.0
+		"metal":
+			_play_spatial(_weapon_voices, "wood_hit", at, "Impacts", pitch * 0.86, gain - 10.0, 0)
+			_play_spatial(_weapon_voices, "latch", at, "Impacts", pitch * 0.8, gain - 13.0, 0, 0.45)
+			gain -= 6.0
+		"glass":
+			if broken:
+				_play_spatial(_weapon_voices, "glass_break", at, "Impacts", pitch, gain - 1.0)
+			else:
+				_play_spatial(_weapon_voices, "wood_hit", at, "Impacts", pitch * 1.22, gain - 11.0, 0)
+			gain -= 9.0
+			pitch *= 1.12
+	_play_spatial(_weapon_voices, weapon, at, "Impacts", pitch, gain, _next_take(weapon))
+
+
 func hand_work(sound: String) -> void:
 	if sound == _current_work:
 		return
@@ -205,7 +349,7 @@ func start_cloth_tear() -> void:
 	_play_loop(_cloth_tear, "cloth_tear")
 
 
-func _play_loop(player: AudioStreamPlayer, sound: String) -> void:
+func _play_loop(player: AudioStreamPlayer, sound: String, loop_from := 0.0) -> void:
 	if _headless:
 		return
 	var clip := _sample(sound)
@@ -216,6 +360,8 @@ func _play_loop(player: AudioStreamPlayer, sound: String) -> void:
 	if loop is AudioStreamWAV:
 		loop.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		loop.loop_end = roundi(loop.get_length() * loop.mix_rate)
+		if loop_from < loop.get_length():
+			loop.loop_begin = roundi(loop_from * loop.mix_rate)
 	elif loop is AudioStreamMP3 or loop is AudioStreamOggVorbis:
 		loop.loop = true
 	player.stream = loop
@@ -230,9 +376,9 @@ func stop_cloth_tear() -> void:
 func play_tree_chop() -> void:
 	if _headless:
 		return
-	var clip := _sample("wood_hit")
-	if clip != null:
-		_tree_chop.stream = clip
+	var take := _next_take("axe_hit")
+	if take >= 0:
+		_tree_chop.stream = _streams["axe_hit"][take]
 		_tree_chop.play()
 
 
@@ -288,10 +434,11 @@ func play_zombie_voice(position: Vector2, pursuing: bool) -> void:
 	_play_spatial(_vocal_voices, sound, position, "Master", _rng.randf_range(0.93, 1.07), gain)
 
 
-func _play_spatial(voices: Array[AudioStreamPlayer2D], sound: String, position: Vector2, bus: String, pitch: float, gain: float) -> void:
+func _play_spatial(voices: Array[AudioStreamPlayer2D], sound: String, position: Vector2, bus: String, pitch: float, gain: float, take := -1, offset := 0.0) -> void:
 	if _headless or position.distance_squared_to(_listener.global_position) > audible_distance * audible_distance:
 		return
-	var clip := _sample(sound)
+	var choices: Array = _streams[sound]
+	var clip: AudioStream = choices[take] if take >= 0 and take < choices.size() else _sample(sound)
 	if clip == null:
 		return
 	for voice in voices:
@@ -301,7 +448,7 @@ func _play_spatial(voices: Array[AudioStreamPlayer2D], sound: String, position: 
 			voice.pitch_scale = pitch
 			voice.volume_db = gain
 			voice.stream = clip
-			voice.play()
+			voice.play(offset if offset < clip.get_length() else 0.0)
 			return
 
 
@@ -340,6 +487,8 @@ func _next_track(crossfade: bool) -> void:
 
 
 func _exit_tree() -> void:
+	_television.stop()
+	_stop_engine()
 	if _fade != null:
 		_fade.kill()
 	for player in _players.values():

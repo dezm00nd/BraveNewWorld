@@ -4,7 +4,7 @@ const ProfileFile = preload("res://profile_file.gd")
 const Inventory = preload("res://inventory.gd")
 const Clothing = preload("res://clothing.gd")
 # Increase when changing the save format without backwards compatibility.
-const VERSION := 4
+const VERSION := 5
 const LEGACY_ZOMBIE_HEALTH := 2.0
 const SAVE_PATH := "user://run.cfg"
 
@@ -22,7 +22,7 @@ func exists() -> bool:
 func save_run(game) -> Error:
 	var openings: Array[Vector3i] = []
 	var curtains := PackedInt32Array()
-	for opening in game.openings:
+	for opening in game.layout_openings:
 		if opening.curtained:
 			curtains.append(openings.size())
 		openings.append(Vector3i(opening.state, opening.strength, opening.max_strength()))
@@ -32,7 +32,7 @@ func save_run(game) -> Error:
 			lit_rooms.append(i)
 	var containers := []
 	var freezers := []
-	for fixture in game.containers:
+	for fixture in game.layout_containers:
 		containers.append(Inventory.encode_slots(fixture.items))
 		if not fixture.freezer.is_empty():
 			freezers.append(Inventory.encode_slots(fixture.freezer))
@@ -66,20 +66,29 @@ func save_run(game) -> Error:
 		"health_recovery_minutes": game.health_recovery_minutes, "health_recovery_fraction": game.health_recovery_fraction,
 		"overload_damage_minutes": game.overload_damage_minutes, "overload_damage_fraction": game.overload_damage_fraction,
 		"hunger": game.hunger, "thirst": game.thirst, "exhausted": game.sprint_exhausted,
+		"sadness": game.sadness, "sadness_days": game.sadness_days,
 		"fatigue": game.fatigue, "sleep_on_ground": game.sleep_on_ground,
 		"started_at": game.character_started_at, "zombies_killed": game.zombies_killed,
 		"rest": game.rest_places.find(game.resting_at), "rest_exit": game.rest_exit_position,
 	}
+	var fences := {}
+	for edge in game.built_fences:
+		fences[edge] = game.built_fences[edge].strength
 	var snapshot := {
 		"version": VERSION, "generation": game.blunt_skill.generation,
 		"layout_seed": game.layout_seed,
 		"expanded_lots": game.expanded_lots, "garage_lots": game.garage_lots, "freezers": freezers,
+		"harvest": PackedInt32Array(game.crops.map(func(crop): return crop.remaining)),
+		"vehicles": game.fleet.snapshot(),
 		"player": player, "pack": Inventory.encode_slots(game.inventory.pack),
 		"equipment": Inventory.encode_slots(game.inventory.equipment),
 		"openings": openings, "containers": containers, "zombies": zombies,
 		"curtains": curtains, "lit_rooms": lit_rooms,
 		"ground_items": ground_items,
 		"blood_stains": game.blood_stains,
+		"dismantled": game.dismantled.keys(),
+		"removed_panels": game.removed_panels,
+		"built_fences": fences,
 		"felled_trees": game.landscape.save_felled_trees(),
 		"round_state": game.round_state, "death_reason": game.death_reason,
 		"spawn_left": game.spawn_left, "rng_state": game.rng.state,
@@ -89,6 +98,7 @@ func save_run(game) -> Error:
 		"door_rules": 2,
 		"landscape": true,
 		"minimap_explored": game.minimap.save_exploration(),
+		"map_marks": game.minimap.save_marks(),
 		"starting_clothes": true,
 		"wardrobe_clothes": true,
 		"starting_footwear": true,
@@ -96,17 +106,20 @@ func save_run(game) -> Error:
 		"sewing_supplies": true,
 		"battery_supplies": true,
 		"garage_handsaws": true,
+		"hammers": true,
 		"house_rooms": true,
-		"sewing_skill": game.sewing_skill.snapshot(),
-		"woodworking_skill": game.woodworking_skill.snapshot(),
-		"running_skill": game.running_skill.snapshot(),
-		"strength_skill": game.strength_skill.snapshot(),
-		"medicine_skill": game.medicine_skill.snapshot(),
-		"cooking_skill": game.cooking_skill.snapshot(),
-		"blunt_skill": Vector2i(game.blunt_skill.level, game.blunt_skill.points),
-		"edged_skill": Vector2i(game.edged_skill.level, game.edged_skill.points),
+		"guide_progress": game.inventory.guide_progress.duplicate(),
+		"skill_books": true,
+		"bookstores": true,
+		"televisions": game.televisions.map(func(tv): return tv.snapshot()),
+		"distributed_books": true,
+		"leisure_progress": game.inventory.leisure_progress.duplicate(),
+		"leisure_finished": game.inventory.leisure_finished.duplicate(),
+		"watched_segments": game.inventory.watched_segments.duplicate(true),
 		"character_lives": true,
 	}
+	for key in game.inventory.skills:
+		snapshot[key] = game.inventory.skills[key].snapshot()
 	return ProfileFile.write(_path, "run", {"snapshot": snapshot})
 
 
@@ -115,6 +128,9 @@ func load_run(game) -> bool:
 	if not stored is Dictionary or stored.get("version") != VERSION or stored.get("generation") != game.blunt_skill.generation:
 		return false
 	var snapshot: Dictionary = stored
+	var saved_cars: Variant = snapshot.get("vehicles")
+	if saved_cars != null and not game.fleet.valid_save(saved_cars, game.PLAY_AREA):
+		return false
 	var seed_value: Variant = snapshot.get("layout_seed", -1)
 	if not seed_value is int or seed_value < -1 or seed_value > 4294967295:
 		return false
@@ -146,7 +162,7 @@ func load_run(game) -> bool:
 			return false
 		var last := -1
 		for lot in garage_lots:
-			if not lot is int or lot <= last or lot >= game.HOUSE_COLUMNS * game.HOUSE_ROWS:
+			if not lot is int or lot <= last or lot >= 2 * game.HOUSE_COLUMNS * game.HOUSE_ROWS:
 				return false
 			last = lot
 	var decoded := []
@@ -172,13 +188,21 @@ func load_run(game) -> bool:
 	var old_seed: int = game.layout_seed
 	var old_expanded: bool = game.expanded_lots
 	var old_garages: Array = game.garage_lots.duplicate()
-	var rebuild: bool = old_seed != seed_value or old_expanded != expanded or (modern and old_garages != garage_lots)
+	var rebuild: bool = not game.dismantled.is_empty() or not game.removed_panels.is_empty() or old_seed != seed_value or old_expanded != expanded or (modern and old_garages != garage_lots)
 	if rebuild:
 		game._setup_houses(seed_value, expanded, garage_lots)
 	var opening_count: int = game.openings.size() if modern else game.residential_opening_count if has_rooms else game.original_opening_count
 	var container_count: int = game.containers.size() if modern else game.residential_container_count if has_rooms else game.kitchen_container_count
+	if modern and not snapshot.has("bookstores"):
+		opening_count = game.pre_bookstore_openings
+		container_count = game.pre_bookstore_containers
+	elif modern and not snapshot.has("televisions"):
+		opening_count = game.pre_video_openings
+		container_count = game.pre_video_containers
 	var freezer_count: int = game.containers.filter(func(fixture) -> bool: return not fixture.freezer.is_empty()).size()
+	var harvest: Variant = snapshot.get("harvest")
 	if (openings.size() != opening_count or containers.size() != container_count
+			or not harvest is PackedInt32Array or harvest.size() != game.crops.size()
 			or (modern and freezers.size() != freezer_count)
 			or not _valid_container_sizes(game, decoded, snapshot.has("sewing_supplies"), modern)):
 		if rebuild:
@@ -189,9 +213,10 @@ func load_run(game) -> bool:
 		return false
 	game.resting_at = null
 	game.player_climb = null
-	game.window_menu_target = null
+	game.fixture_menu_target = null
 	game._stop_chopping()
 	game._stop_sawing()
+	game.hammer_job = null
 	game._close_cooking()
 	game.inventory.close()
 	game.unarmed_left = 0.0
@@ -237,6 +262,8 @@ func load_run(game) -> bool:
 			body.reanimate_at = game.world_time + game.REANIMATION_MINUTES * game.HOUR_DURATION / 60.0
 	_restore_ground_items(game, snapshot.get("ground_items", []))
 	_restore_blood_stains(game, snapshot.get("blood_stains"))
+	game.placing_fence = false
+	game.built_fences.clear()
 	game.landscape.restore_felled_trees(snapshot.get("felled_trees"))
 	if not snapshot.has("sewing_supplies"):
 		game._stock_wardrobe_supplies()
@@ -248,6 +275,10 @@ func load_run(game) -> bool:
 		game._stock_handsaws()
 	if not snapshot.has("battery_supplies"):
 		game._stock_batteries()
+	if not snapshot.has("map_marks"):
+		game._stock_stationery()
+	if not snapshot.has("hammers"):
+		game._stock_hammers()
 	if not snapshot.has("wardrobe_clothes"):
 		game._stock_wardrobe_clothes()
 	if not snapshot.has("equipment"):
@@ -264,27 +295,85 @@ func load_run(game) -> bool:
 				zombie.add_footwear_loot()
 		elif zombie.loot.is_empty():
 			zombie.stock_wearable_loot()
+	for i in range(harvest.size()):
+		game.crops[i].remaining = maxi(0, harvest[i])
+	game.restore_dismantled(snapshot.get("dismantled", []), snapshot.get("removed_panels", PackedVector2Array()))
+	# Older saves store only the rectangles.
+	var fences: Variant = snapshot.get("built_fences", {})
+	if fences is Dictionary or fences is Array:
+		for edge in fences:
+			if edge is Rect2 and edge.has_area() and game.PLAY_AREA.encloses(edge) and not game.climbable_fences.has(edge):
+				var hp: int = fences[edge] if fences is Dictionary else game.HighFence.DURABILITY
+				if hp > 0:
+					game.built_fences[edge] = game.HighFence.new(edge, hp)
 	game._update_obstacles()
+	if saved_cars == null:
+		game.fleet.generate(game)
+	else:
+		game.fleet.restore(game, saved_cars)
 	if game.round_state == game.RoundState.DEAD and not snapshot.has("character_lives"):
 		game.round_state = game.RoundState.RUNNING
 		game._kill_player(game.death_reason if not game.death_reason.is_empty() else "Герой погиб.")
-	elif game.round_state == game.RoundState.RUNNING and game.resting_at == null and not game._can_stand(game.player_position, game.PLAYER_RADIUS):
+	elif game.round_state == game.RoundState.RUNNING and game.fleet.driver == null and game.resting_at == null and not game._can_stand(game.player_position, game.PLAYER_RADIUS):
 		game.player_position = game._random_house_spawn()
 	game.minimap.restore_exploration(snapshot.get("minimap_explored", {}))
-	game.sewing_skill.restore(snapshot.get("sewing_skill"))
-	game.woodworking_skill.restore(snapshot.get("woodworking_skill"))
-	game.running_skill.restore(snapshot.get("running_skill"))
-	game.strength_skill.restore(snapshot.get("strength_skill"))
-	game.medicine_skill.restore(snapshot.get("medicine_skill"))
-	game.cooking_skill.restore(snapshot.get("cooking_skill"))
-	var blunt: Variant = snapshot.get("blunt_skill")
-	if blunt is Vector2i:
-		game.blunt_skill.restore_progress(blunt.x, blunt.y)
-	var edged: Variant = snapshot.get("edged_skill")
-	if edged is Vector2i:
-		game.edged_skill.restore_progress(edged.x, edged.y)
+	game.minimap.restore_marks(snapshot.get("map_marks", []))
+	if not snapshot.has("skill_books"):
+		game._stock_books()
+	elif snapshot.has("bookstores") and not snapshot.has("distributed_books"):
+		game._trim_old_bookstores()
+	var screens: Variant = snapshot.get("televisions")
+	if screens is Array:
+		for i in range(mini(screens.size(), game.televisions.size())):
+			if screens[i] is Dictionary:
+				game.televisions[i].restore(screens[i])
 	else:
-		game.edged_skill.restore_progress(1, 0)
+		game._stock_editions(Inventory.Product.VHS, Inventory.Video.COUNT)
+	game.inventory.guide_progress.clear()
+	var guides: Variant = snapshot.get("guide_progress")
+	if guides is Dictionary:
+		for product in Inventory.GUIDES:
+			game.inventory.guide_progress[product] = clampf(guides[product], 0.0, 1.0) if guides.get(product) is float and is_finite(guides[product]) else 0.0
+	else:
+		game._stock_guides()
+	game.inventory.leisure_progress.clear()
+	game.inventory.leisure_finished.clear()
+	game.inventory.watched_segments.clear()
+	var viewed: Variant = snapshot.get("watched_segments")
+	if viewed is Dictionary:
+		for key in viewed:
+			if not key is int or key <= Inventory.VHS_OFFSET or key > Inventory.VHS_OFFSET + Inventory.Video.COUNT:
+				continue
+			if not viewed[key] is Array:
+				continue
+			var length := Inventory.Video.duration(key - Inventory.VHS_OFFSET)
+			var spans: Array = []
+			for part in viewed[key]:
+				if part is Vector2 and part.x >= 0 and part.x < part.y and part.y <= length:
+					spans.append(part)
+			game.inventory.watched_segments[key] = spans
+	var finished: Variant = snapshot.get("leisure_finished")
+	var reading: Variant = snapshot.get("leisure_progress")
+	if reading is Dictionary:
+		for id in reading:
+			if id is int and id >= 1 and id <= Inventory.VHS_OFFSET + Inventory.Video.COUNT and reading[id] is float and is_finite(reading[id]):
+				game.inventory.leisure_progress[id] = clampf(reading[id], 0.0, 1.0)
+				if game.inventory.leisure_progress[id] >= 1.0:
+					# Older saves only have the read mark. Start their wait at the saved time.
+					var day: float = game.inventory.reading_day
+					if finished is Dictionary and finished.get(id) is float and is_finite(finished[id]):
+						day = clampf(finished[id], 0.0, day)
+					game.inventory.leisure_finished[id] = day
+	else:
+		game._stock_leisure()
+	for key in game.inventory.skills:
+		var skill = game.inventory.skills[key]
+		var saved: Variant = snapshot.get(key)
+		if saved is Vector2i and key in ["blunt_skill", "edged_skill"]:
+			skill.reset()
+			skill.restore_progress(saved.x, saved.y)
+		else:
+			skill.restore(saved)
 	game.nearby = game._nearest_interaction()
 	game._update_view()
 	return true
@@ -356,13 +445,21 @@ func _restore_player(game, player: Dictionary, snapshot: Dictionary) -> void:
 	game.stamina = _number(player, "stamina", game.MAX_STAMINA, 0, game.MAX_STAMINA)
 	game.hunger = _number(player, "hunger", 0, 0, 100)
 	game.thirst = _number(player, "thirst", 0, 0, 100)
+	game.sadness = _number(player, "sadness", 0, 0, 100)
+	game.sadness_days = _number(player, "sadness_days", 0, 0, game.SADNESS_RULES.days) if game.high_sadness() else 0.0
 	game.fatigue = _number(player, "fatigue", 0, 0, 100)
 	game.sprint_exhausted = player.get("exhausted") == true
 	var rest: Variant = player.get("rest")
 	var exit_point: Variant = player.get("rest_exit")
-	if rest is int and rest >= 0 and rest < game.rest_places.size() and _world_point(exit_point, game.PLAY_AREA):
-		game.resting_at = game.rest_places[rest]
-		game.rest_exit_position = exit_point
+	if rest is int and rest >= 0 and _world_point(exit_point, game.PLAY_AREA):
+		# Chair counts vary by kitchen and earlier furniture may have been dismantled.
+		for place in game.rest_places:
+			if place.rect.get_center() == game.player_position:
+				game.resting_at = place
+				game.rest_exit_position = exit_point
+				break
+		if game.resting_at == null:
+			game.player_position = exit_point
 	var was_dead: bool = snapshot.get("round_state") == game.RoundState.DEAD or game.player_health == 0
 	game.round_state = game.RoundState.DEAD if was_dead else game.RoundState.RUNNING
 	game.death_reason = str(snapshot.get("death_reason", ""))

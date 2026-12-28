@@ -18,6 +18,8 @@ class Chunk:
 
 var bounds: Rect2
 var town: Rect2
+var village: Rect2
+var highway: Rect2
 var scale: float
 var chunk_size: float
 var seed_value: int
@@ -32,16 +34,25 @@ var foliage: Array[Texture2D] = []
 var shadow_vector := Vector2.ZERO
 var sunlight := 0.0
 var felled_trees := {}
+# Settlement trunks are indexed with building obstacles for navigation and vehicles.
+var yard_trunks := {}
+var yard_by_chunk := {}
 
 
-func _init(settlement: Rect2, pixels_per_meter: float) -> void:
+func _init(settlement: Rect2, pixels_per_meter: float, rural: Rect2, road: Rect2) -> void:
 	town = settlement
+	village = rural
+	highway = road
 	scale = pixels_per_meter
 	chunk_size = CHUNK_METERS * scale
 	var size := Vector2.ONE * WIDTH_METERS * scale
 	bounds = Rect2(town.get_center() - size * 0.5, size)
 	vegetation.frequency = 0.004
 	banks.frequency = 0.0012
+
+
+func in_settlement(point: Vector2, margin := 0.0) -> bool:
+	return town.grow(margin).has_point(point) or village.grow(margin).has_point(point)
 
 
 func populate(world_seed: int) -> void:
@@ -61,6 +72,39 @@ func populate(world_seed: int) -> void:
 				lakes.append(Rect2(center - radius, radius * 2.0))
 	chunks.clear()
 	felled_trees.clear()
+	yard_trunks.clear()
+	yard_by_chunk.clear()
+
+
+func plant_yard(lot: Rect2, reserved: Array[Rect2], rural: bool) -> void:
+	var random := RandomNumberGenerator.new()
+	random.seed = hash([seed_value, lot, 714])
+	var remaining := random.randi_range(2, 5) if rural else random.randi_range(1, 3)
+	var nearby: Array[Rect2] = []
+	for rect in reserved:
+		if lot.grow(32).intersects(rect):
+			nearby.append(rect)
+	for attempt in range(96):
+		# Try smaller trees towards the end so narrow yards still get saplings.
+		var trunk := random.randf_range(0.09, 0.4 if attempt < 48 else 0.16)
+		var crown := lerpf(0.7, 1.9, inverse_lerp(0.05, 0.25, trunk)) if trunk < 0.25 else 2.0 + (trunk - 0.25) * 6.0
+		var clearance := maxf(crown * scale, 44.0 + trunk * scale)
+		var inner := lot.grow(-clearance)
+		if not inner.has_area():
+			continue
+		var point := (inner.position + Vector2(random.randf(), random.randf()) * inner.size).round()
+		var space := Rect2(point, Vector2.ZERO).grow(clearance)
+		if nearby.any(func(rect: Rect2) -> bool: return space.intersects(rect)):
+			continue
+		nearby.append(space)
+		var coord := Vector2i((point / chunk_size).floor())
+		if not yard_by_chunk.has(coord):
+			yard_by_chunk[coord] = []
+		yard_by_chunk[coord].append(Vector4(point.x, point.y, trunk * scale, crown * scale))
+		yard_trunks[point] = Rect2(point, Vector2.ZERO).grow(trunk * scale)
+		remaining -= 1
+		if remaining == 0:
+			break
 
 
 func _water(point: Vector2) -> Water:
@@ -111,14 +155,20 @@ func _chunk(coord: Vector2i) -> Chunk:
 		chunks.erase(chunks.keys()[0])
 	var chunk := Chunk.new()
 	chunks[coord] = chunk
+	if yard_by_chunk.has(coord):
+		for tree: Vector4 in yard_by_chunk[coord]:
+			if not felled_trees.has(Vector2(tree.x, tree.y)):
+				chunk.trees.append(tree)
 	var random := RandomNumberGenerator.new()
 	random.seed = hash([seed_value, coord])
 	var origin := Vector2(coord) * chunk_size
 	var border := town.grow(12.0 * scale)
+	var rural_border := village.grow(7.0 * scale)
+	var roadside := highway.grow(MAX_CROWN_METERS * scale + 12.0)
 	for y in range(7):
 		for x in range(7):
 			var point := origin + (Vector2(x, y) + Vector2(random.randf(), random.randf())) * (chunk_size / 7.0)
-			if border.has_point(point) or not bounds.has_point(point):
+			if border.has_point(point) or rural_border.has_point(point) or roadside.has_point(point) or not bounds.has_point(point):
 				continue
 			var meters := _meters(point)
 			if _water(meters) != Water.LAND:
@@ -140,8 +190,6 @@ func _chunk(coord: Vector2i) -> Chunk:
 
 
 func nearest_tree(position: Vector2, reach: float) -> Vector4:
-	if town.grow(6.0 * scale).has_point(position):
-		return Vector4.ZERO
 	var search := reach + maxf(YOUNG_TRUNK_MAX_RADIUS, MATURE_TRUNK_MAX_RADIUS) * scale
 	var area := _chunk_area(Rect2(position, Vector2.ZERO).grow(search))
 	var nearest := Vector4.ZERO
@@ -184,7 +232,7 @@ func restore_felled_trees(stored: Variant) -> void:
 
 
 func blocks(point: Vector2, radius: float) -> bool:
-	if town.grow(6.0 * scale).has_point(point):
+	if in_settlement(point, 6.0 * scale) or highway.grow(10.0).has_point(point):
 		return false
 	if _water(_meters(point)) == Water.DEEP:
 		return true
@@ -199,7 +247,7 @@ func blocks(point: Vector2, radius: float) -> bool:
 
 
 func movement_factor(point: Vector2) -> float:
-	if town.grow(6.0 * scale).has_point(point):
+	if highway.has_point(point):
 		return 1.0
 	var area := _chunk_area(Rect2(point, Vector2.ZERO).grow(MAX_CROWN_METERS * scale))
 	for y in range(area.position.y, area.end.y):
@@ -216,7 +264,7 @@ func draw_ground(canvas: Node2D, visible: Rect2, surface_mask := false) -> void:
 		for x in range(area.position.x, area.end.x):
 			var coord := Vector2i(x, y)
 			var rect := Rect2(Vector2(coord) * chunk_size, Vector2.ONE * chunk_size)
-			if town.encloses(rect):
+			if town.encloses(rect) or village.encloses(rect):
 				if surface_mask:
 					canvas.draw_rect(rect, Color.BLACK)
 				continue
@@ -235,9 +283,9 @@ func _paint_ground(origin: Vector2) -> Texture2D:
 	for y in range(image.get_height()):
 		for x in range(image.get_width()):
 			var point := origin + Vector2(x - 0.5, y - 0.5) * step
-			if town.has_point(point):
+			if in_settlement(point) or highway.grow(10.0).has_point(point):
 				continue
-			var distance := point.distance_to(point.clamp(town.position, town.end))
+			var distance := minf(point.distance_to(point.clamp(town.position, town.end)), point.distance_to(point.clamp(village.position, village.end)))
 			var meters := _meters(point)
 			var damp := banks.get_noise_2dv(meters)
 			var cover := vegetation.get_noise_2dv(meters)

@@ -72,6 +72,16 @@ group("balance", "strength", "Навык силы", [
     ("run_xp_multiplier", "Множитель опыта при беге с перегрузом", 2.0, "×", 1, 10),
     ("penalty_reduction_per_level", "Снижение расхода сил и урона от перегруза за уровень", 20.0, "%", 0, 100),
 ])
+group("balance", "sadness", "Грусть", [
+    ("drift_relief", "Снижение грусти за час блуждания", 10.0, "п. п.", 0.1, 100),
+    ("tv_days", "Срок телевещания с начала игры", 20.0, "сут.", 0, 36500),
+    ("tv_relief", "Снижение грусти за час просмотра эфира", 10.0, "п. п.", 0, 100),
+    ("per_day", "Рост за игровые сутки", 4.0, "п. п.", 0, 100),
+    ("threshold", "Порог сильной грусти", 80.0, "%", 0, 100),
+    ("penalty", "Снижение скорости и заживления", 10.0, "%", 0, 90),
+    ("days", "До потери управления", 5.0, "сут.", 0.01, 365),
+])
+
 group("balance", "fatigue", "Усталость", [
     ("walk_per_hour", "Накопление при ходьбе", 2.5, "п. п./игр. ч.", 0, 100),
     ("run_per_hour", "Накопление при беге", 8.5, "п. п./игр. ч.", 0, 100),
@@ -201,6 +211,7 @@ group("balance", "storage", "Вместимость хранилищ", [
     ("wardrobe_grams", "Обычный шкаф", 20000, "г", 1, 1000000),
     ("fridge_grams", "Холодильник", 40000, "г", 1, 1000000),
     ("freezer_grams", "Морозилка", 20000, "г", 1, 1000000),
+    ("grocery_grams", "Полка продуктового магазина", 20000, "г", 1, 1000000),
     ("shelf_grams", "Гаражная полка", 20000, "г", 1, 1000000),
 ])
 group("balance", "lighting", "Освещение", [
@@ -350,6 +361,11 @@ group("items", "weapon_axe", "Оружие", [
     (key, label, axe_values.get(key, value), unit, low, high)
     for key, label, value, unit, low, high in weapon_fields
 ])
+hammer_values = {"name": "Молоток", "grams": 700, "damage": 15, "door_damage": 15, "range": 50.0, "loot_chance": 50.0}
+group("items", "weapon_hammer", "Оружие", [
+    (key, label, hammer_values.get(key, value), unit, low, high)
+    for key, label, value, unit, low, high in weapon_fields
+])
 group("items", "loot", "Добыча", [
     ("drawer_watch_chance", "Шанс часов в ящике", 0.26, "0–1", 0, 1),
     ("zombie_watch_chance", "Шанс часов у зомби", 0.30, "0–1", 0, 1),
@@ -389,6 +405,52 @@ group("items", "item.sheet", "Материалы", [
     ("grams", "Вес", 450, "г", 1, 100000),
     ("loot_chance", "Шанс найти в обычном шкафу", 75.0, "%", 0, 100),
 ])
+for key, name, grams, hours, relief in [
+    ("fiction", "Книга", 350, 4.0, (30, 60)),
+    ("comic", "Комикс", 100, 1.0, (20, 50)),
+]:
+    group("items", "item." + key, "Книги", [
+        ("name", "Название", name, "", None, None),
+        ("grams", "Вес", grams, "г", 1, 100000),
+        ("loot_chance", "Шанс найти в обычном шкафу", 75.0, "%", 0, 100),
+        ("hours", "Время чтения", hours, "ч", 0.01, 168),
+        ("relief_min", "Снижение грусти, минимум", relief[0], "п. п.", 0, 100),
+        ("relief_max", "Снижение грусти, максимум", relief[1], "п. п.", 0, 100),
+    ])
+group("items", "item.vhs", "Видеокассеты", [
+    ("name", "Название", "Видеокассета VHS", "", None, None),
+    ("grams", "Вес", 250, "г", 1, 100000),
+    ("loot_chance", "Шанс найти в обычном шкафу", 75.0, "%", 0, 100),
+])
+for key, name in [("door_guide", "Журнал «Дверь»"), ("window_guide", "Журнал «Окно»")]:
+    group("items", "item." + key, "Книги", [
+        ("name", "Название", name, "", None, None),
+        ("grams", "Вес", 150, "г", 1, 100000),
+        ("hours", "Время чтения", 1.0, "ч", 0.01, 100),
+    ])
+for key, name, grams in [("wood_door", "Деревянная дверь", 5200), ("wood_window", "Окно в деревянной раме", 3000)]:
+    group("items", "item." + key, "Материалы", [
+        ("name", "Название", name, "", None, None),
+        ("grams", "Вес", grams, "г", 1, 100000),
+    ])
+group("items", "item.book", "Книги", [
+    ("name", "Название", "Учебник", "", None, None),
+    ("grams", "Вес", 400, "г", 1, 100000),
+    ("loot_chance", "Шанс найти в обычном шкафу", 75.0, "%", 0, 100),
+])
+for key, name, grams in [("pen", "Ручка", 12), ("pencil", "Карандаш", 7)]:
+    group("items", "item." + key, "Канцелярия", [
+        ("name", "Название", name, "", None, None),
+        ("grams", "Вес", grams, "г", 1, 100000),
+        ("loot_chance", "Шанс найти в обычном шкафу", 40.0, "%", 0, 100),
+    ])
+
+group("items", "item.medical_alcohol", "Медицина", [
+    ("name", "Название", "Медицинский спирт", "", None, None),
+    ("grams", "Вес", 100, "г", 1, 100000),
+    ("loot_chance", "Шанс найти в обычном шкафу", 35.0, "%", 0, 100),
+    ("healing_bonus", "Ускорение заживления", 50.0, "%", 0, 1000),
+])
 group("items", "item.battery", "Инструменты", [
     ("name", "Название", "Батарейка", "", None, None),
     ("grams", "Вес", 24, "г", 1, 100000),
@@ -405,6 +467,8 @@ for key, name, grams, food, water, drink, raw, low, high in [
     ("carrot", "Морковь", 110, 7, 3, False, False, 5, 12),
     ("tomato", "Помидоры", 140, 6, 9, False, False, 4, 10),
     ("cucumber", "Огурцы", 160, 4, 12, False, False, 4, 10),
+    ("apple", "Яблоки", 170, 8, 7, False, False, 3, 7),
+    ("pear", "Груши", 190, 9, 8, False, False, 3, 7),
     ("chicken", "Курица", 850, 35, 0, False, True, 2, 5),
     ("beef", "Говядина", 650, 42, 0, False, True, 2, 5),
     ("pork", "Свинина", 650, 40, 0, False, True, 2, 5),
@@ -489,9 +553,16 @@ for key, name, grams in [("log", "Бревно", 850), ("branch", "Мелкая 
         ("name", "Название", name, "", None, None),
         ("grams", "Вес одной единицы при диаметре ствола 10 см", grams, "г", 1, 100000),
     ])
-group("items", "item.board", "Материалы", [
-    ("name", "Название", "Доска", "", None, None),
-])
+for key, name, grams, chance in [
+    ("board", "Доска", 1200, 30.0), ("scrap_wood", "Бесполезная древесина", 400, 70.0),
+    ("nails", "Гвозди", 8, 20.0), ("door_hinge", "Дверная петля", 120, 30.0),
+    ("door_handle", "Дверная ручка", 250, 30.0), ("glass", "Стекло", 650, 30.0),
+]:
+    group("items", f"item.{key}", "Материалы", [
+        ("name", "Название", name, "", None, None),
+        ("grams", "Вес при разборе", grams, "г", 1, 100000),
+        ("loot_chance", "Шанс при разборе на 1 уровне", chance, "%", 0, 100),
+    ])
 group("items", "item.handsaw", "Инструменты", [
     ("name", "Название", "Ножовка", "", None, None),
     ("grams", "Вес", 550, "г", 1, 100000),
@@ -564,8 +635,14 @@ group("audio", "audio", "Звуки и музыка", [
         "cloth_tear": ["cloth_tear.mp3"],
         "handsaw": ["handsaw_loop.wav"],
         "cook_knife": ["cook_knife.wav"], "cook_fry": ["cook_fry.wav"],
+        "television": ["television.wav"],
+        "engine_start": ["engine_start.wav"], "engine_idle": ["engine_idle.wav"],
+        "engine_drive": ["engine_drive.wav"],
         "weather_rain": ["rain_loop.wav"], "weather_thunder": ["thunder_rumble.wav"],
         "swing": ["swing_1.wav", "swing_2.wav"],
+        "hammer_hit": [f"hammer_hit_{i:02}.wav" for i in range(1, 6)],
+        "crowbar_hit": [f"crowbar_hit_{i:02}.wav" for i in range(1, 5)],
+        "axe_hit": [f"axe_hit_{i:02}.wav" for i in range(1, 5)],
         "impact": ["punch_1.ogg", "punch_3.ogg", "punch_5.ogg"],
         "door_open": ["door_open_01.ogg"], "door_close": ["wood_close_01.ogg"], "latch": ["lock_open_01.ogg"],
         "wood_hit": ["wood_hit_02.ogg", "wood_hit_04.ogg", "wood_hit_07.ogg"],

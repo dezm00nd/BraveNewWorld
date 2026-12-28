@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1120" viewBox="0 0 360 280">
+  <!-- Five half-body layers, mirrored and tinted in art.gd. -->
+  <defs>
+    <linearGradient id="form">
+      <stop stop-color="#bebebe"/>
+      <stop offset=".4" stop-color="#e7e7e7"/>
+      <stop offset=".87" stop-color="#aaaaaa"/>
+      <stop offset="1" stop-color="#777777"/>
+    </linearGradient>
+  </defs>
+  <!-- Torso -->
+  <g fill="url(#form)" stroke="#fff" stroke-width=".8">
+    <path d="M0 52 Q6 49 15 47 L29 51 Q23 56 26 70 Q25 78 22 86 L19 99 Q18 104 21 111 L24 124 Q15 127 4 139 L0 139"/>
+    <path stroke="none" fill="#616161" d="M0 52 L18 50 L3 55 L1 69 Z M1 71 Q12 75 24 68 Q22 76 12 76 L1 74 Z M22 78 L13 96 L18 89 L16 107 L9 116 L20 111 L19 99 Z M2 136 L4 127 L21 117 Z"/>
+    <path stroke="none" fill="#fff" opacity=".42" d="M4 56 L21 52 Q26 57 23 66 Q21 57 4 56 M3 79 Q12 75 11 84 L3 84 Z M3 87 Q12 85 11 94 L3 93 Z M3 96 L11 97 L10 103 L3 102 Z"/>
+    <path fill="none" stroke="#707070" d="M1 77 V105 M2 85 H12 M2 95 L10 96 M2 104 L9 105 M13 79 L19 82 M13 85 L17 87 M21 112 L8 122 L5 129"/>
+  </g>
+  <!-- Shoulder, arm and hand -->
+  <g transform="translate(72 0)">
+    <path fill="url(#form)" stroke="#fff" stroke-width=".8" d="M30 52 C39 53 39 61 40 69 Q39 74 42 82 L44 94 C47 99 49 103 49 110 L53 128 L58 134 Q62 139 61 141 Q60 142 56 137 L59 149 Q59 152 57 150 L54 142 L56 153 Q55 156 53 153 L51 144 L52 154 Q51 156 50 153 L48 144 L48 151 Q46 153 45 147 L44 138 L46 128 Q37 112 36 106 L34 96 Q27 85 27 72 Q24 59 30 52Z"/>
+    <path fill="#666" d="M27 71 Q34 62 39 63 Q33 66 30 81 L37 76 L34 90 L38 96 L37 105 L46 125 L36 106 L34 96 Q27 84 27 71 M44 100 Q45 107 50 117 L47 105 Z M46 131 L51 130 L48 145 Z"/>
+    <path fill="#fff" opacity=".65" d="M29 55 Q36 53 37 61 Q33 59 28 66 Z M37 70 Q41 86 37 91 Q33 86 37 70 M39 100 Q43 100 47 119 Z"/>
+  </g>
+  <!-- Legs -->
+  <g transform="translate(144 0)">
+    <path fill="url(#form)" stroke="#fff" stroke-width=".8" d="M1 141 Q13 128 24 126 Q29 141 26 160 L23 182 Q25 190 22 200 Q27 214 23 230 L19 252 L20 260 L26 270 Q29 277 24 277 L11 277 Q7 276 9 270 L11 261 L11 248 Q6 226 8 214 L10 201 Q6 195 7 182 Q4 164 1 141Z"/>
+    <path fill="#676767" d="M2 142 L18 132 Q8 145 9 165 L12 181 L7 183 Z M23 135 Q29 148 20 180 L16 182 Q23 161 23 135 M8 187 L13 192 L21 190 L18 198 L11 198 Z M11 202 L16 207 Q9 214 13 237 L9 225 L9 214 Z M22 212 L18 251 L16 242 Z M11 260 L17 266 L11 271 Z"/>
+    <path fill="#fff" opacity=".48" d="M19 137 Q24 159 14 178 Q10 161 19 137 M11 184 Q16 181 20 185 L18 190 L13 190 Z M17 203 Q21 215 15 240 L14 216 Z M14 264 L19 264 L23 272 L14 270 Z"/>
+  </g>
+  <!-- Neck -->
+  <g transform="translate(216 0)">
+    <path fill="url(#form)" stroke="#fff" stroke-width=".7" d="M0 40 Q4 40 9 35 L10 42 L15 45 L0 50"/>
+    <path fill="#666" d="M0 40 L9 36 L3 46 L0 48 Z"/>
+  </g>
+  <!-- Head -->
+  <g transform="translate(288 0)">
+    <path fill="url(#form)" stroke="#fff" stroke-width=".85" d="M0 3 C10 3 15 10 13 20 Q17 17 14 26 L12 27 L10 32 L4 38 L0 38"/>
+    <path fill="#fff" opacity=".44" d="M1 5 Q12 5 12 17 L2 15 Z M4 24 L11 22 L9 26 L5 28 Z"/>
+    <path fill="#959595" d="M2 19 Q6 17 11 20 L9 22 L4 22 L3 21 L2 26 L4 27 L0 28 Z M11 24 L10 31 L4 36 L6 30 Z M0 31 L5 31 L0 32 Z"/>
+  </g>
+</svg>
